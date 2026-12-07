@@ -4,6 +4,7 @@ import type { SmartClassesFailure, SmartClassesSuccess } from '../src/models/mes
 import type { SmartClass } from '../src/models/smart-class.model';
 import { StorageService } from '../src/services/storage.service';
 import { GoogleAuthService } from '../src/services/google-auth.service';
+import { AccountLinkingService } from '../src/services/account-linking.service';
 import { createFakeArea } from './fixtures/fake-storage';
 
 const EXT_ID = 'ext-id';
@@ -184,5 +185,99 @@ describe('manual refresh and cache', () => {
     await handle({ type: 'GET_SMART_CLASSES' }, popup);
     await handle({ type: 'CLEAR_SMART_DATA' }, popup);
     expect(area.data).toEqual({});
+  });
+});
+
+describe('automatic report with account linking', () => {
+  function setupLinked(auth: Partial<Record<'getConnectionStatus' | 'getIdentityContext', () => Promise<unknown>>> = {}) {
+    const area = createFakeArea();
+    const googleAuth = {
+      getConnectionStatus: async () => ({ status: 'CONNECTED' }),
+      getIdentityContext: async () => ({ token: 't', sub: 'sub-a' }),
+      ...auth,
+    } as unknown as GoogleAuthService;
+    const linking = new AccountLinkingService(area);
+    const build = () => createBackgroundHandler({
+      storage: new StorageService(area), googleAuth, linking,
+      tabs: { query: async () => [], sendMessage: async () => ok },
+      extensionId: EXT_ID, extensionBaseUrl: BASE,
+    });
+    return { area, linking, handle: build(), build };
+  }
+  const report = async (handle: ReturnType<typeof setupLinked>['handle'], studentDocument: string | null = 'FAKE12345') => {
+    await handle({ type: 'SMART_FETCH_STARTED' }, tab(1));
+    return handle({ type: 'SMART_FETCH_COMPLETED', result: ok, studentDocument }, tab(1));
+  };
+
+  it('stores the classes unbound and answers ok when Google is connected', async () => {
+    const { handle, area, linking } = setupLinked();
+    await linking.authorize({ googleSub: 'sub-a', studentFingerprint: await linking.fingerprint('FAKE12345') });
+    expect(await report(handle)).toEqual({ ok: true });
+    expect(area.data.smartClassesOwner).toBeUndefined();
+    expect(await linking.get()).not.toBeNull();
+  });
+
+  it('keeps the classes and the data of an earlier version', async () => {
+    const { handle, area } = setupLinked();
+    area.data.authorizedSyncDestination = { googleSub: 'sub-a' };
+    expect(await report(handle)).toEqual({ ok: true });
+    expect((area.data.smartClasses as { classes: unknown[] }).classes).toHaveLength(1);
+    expect(area.data.authorizedSyncDestination).toEqual({ googleSub: 'sub-a' });
+  });
+
+  it('keeps the classes when the stored link is corrupted', async () => {
+    const { handle, area } = setupLinked();
+    area.data.authorizedSyncDestination = { googleSub: 'sub-a', studentFingerprint: 'bad' };
+    expect(await report(handle)).toEqual({ ok: true });
+    expect(area.data.smartClasses).toBeDefined();
+  });
+
+  it('keeps the classes but unlinks when the student identifier is missing', async () => {
+    const { handle, area, linking } = setupLinked();
+    await linking.authorize({ googleSub: 'sub-a', studentFingerprint: await linking.fingerprint('FAKE12345') });
+    expect(await report(handle, null)).toEqual({ ok: true });
+    expect(area.data.smartClasses).toBeDefined();
+    expect(area.data.authorizedSyncDestination).toBeUndefined();
+    expect(area.data.smartClassesOwner).toBeUndefined();
+  });
+
+  it('keeps the classes when the fingerprint cannot be generated', async () => {
+    const { handle, area, linking } = setupLinked();
+    await linking.authorize({ googleSub: 'sub-a', studentFingerprint: await linking.fingerprint('FAKE12345') });
+    area.data.schoolpackHmacKey = 'bad';
+    expect(await report(handle)).toEqual({ ok: true });
+    expect(area.data.smartClasses).toBeDefined();
+  });
+
+  it('unlinks on account change but keeps the classes', async () => {
+    const { handle, area, linking } = setupLinked({ getIdentityContext: async () => ({ token: 't', sub: 'sub-b' }) });
+    await linking.authorize({ googleSub: 'sub-a', studentFingerprint: await linking.fingerprint('FAKE12345') });
+    expect(await report(handle)).toEqual({ ok: true });
+    expect(area.data.authorizedSyncDestination).toBeUndefined();
+    expect(area.data.smartClasses).toBeDefined();
+  });
+
+  it('keeps the link when Google identity is temporarily unavailable', async () => {
+    const { handle, area, linking } = setupLinked({ getIdentityContext: async () => { throw new Error('net'); } });
+    await linking.authorize({ googleSub: 'sub-a', studentFingerprint: await linking.fingerprint('FAKE12345') });
+    expect(await report(handle)).toEqual({ ok: true });
+    expect(area.data.authorizedSyncDestination).toBeDefined();
+    expect(area.data.smartClasses).toBeDefined();
+  });
+
+  it('answers asynchronously after a service worker restart', async () => {
+    const { handle, build } = setupLinked();
+    await handle({ type: 'SMART_FETCH_STARTED' }, tab(1));
+    const pending = build()({ type: 'SMART_FETCH_COMPLETED', result: ok, studentDocument: 'FAKE12345' }, tab(1));
+    expect(pending).toBeInstanceOf(Promise);
+    expect(await pending).toEqual({ ok: true });
+  });
+
+  it('does not log identity data', async () => {
+    const spy = vi.spyOn(console, 'info');
+    const { handle } = setupLinked();
+    await report(handle);
+    expect(JSON.stringify(spy.mock.calls)).not.toMatch(/FAKE12345|sub-a/);
+    spy.mockRestore();
   });
 });

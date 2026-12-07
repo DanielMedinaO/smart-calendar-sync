@@ -30,4 +30,12 @@ describe('account destination authorization', () => {
     area.data.schoolpackHmacKey = 'bad';
     await expect(service.fingerprint('FAKE12345')).rejects.toThrow();
   });
+
+  it('treats a link from an earlier version without fingerprint as unauthorized without deleting it', async () => {
+    const area = createFakeArea();
+    area.data.authorizedSyncDestination = { googleSub: 'google-a' };
+    const service = new AccountLinkingService(area);
+    expect(await service.get()).toBeNull();
+    expect(area.data.authorizedSyncDestination).toEqual({ googleSub: 'google-a' });
+  });
 });

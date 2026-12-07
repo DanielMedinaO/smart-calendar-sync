@@ -16,6 +16,12 @@ function isDestination(value: unknown): value is SyncDestination {
     HEX_256.test(value.studentFingerprint);
 }
 
+function isLegacyDestination(value: unknown): boolean {
+  return typeof value === 'object' && value !== null &&
+    'googleSub' in value && typeof value.googleSub === 'string' && value.googleSub.length > 0 &&
+    (!('studentFingerprint' in value) || value.studentFingerprint === undefined);
+}
+
 export class AccountLinkingService {
   readonly #storage: StorageArea;
   #key: Promise<CryptoKey> | undefined;
@@ -52,6 +58,9 @@ export class AccountLinkingService {
   async get(): Promise<SyncDestination | null> {
     const value = (await this.#storage.get(LINK))[LINK];
     if (value === undefined) return null;
+    // Link saved by an earlier version without a valid student fingerprint: not authorized,
+    // but left in storage; the next confirmed sync overwrites it.
+    if (isLegacyDestination(value)) return null;
     if (!isDestination(value)) throw new Error('La autorización de sincronización almacenada es inválida.');
     return value;
   }

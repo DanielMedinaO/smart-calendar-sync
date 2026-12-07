@@ -187,20 +187,59 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
 
   /** Results are accepted only from the tab that holds the fetch lease. */
   async function finishAutomatic(tabId: number, response: SmartClassesResponse, studentDocument: string | null): Promise<boolean> {
+    logger.info(`auto_report etapa=recibido exito=${response.success} documento=${studentDocument !== null}`);
     const state = await storage.getFetchState();
-    if (state.status !== 'in_progress' || state.tabId !== tabId) return false;
-    if (deps.linking && await deps.linking.get()) {
-      let sub: string | undefined;
-      try {
-        sub = (await deps.googleAuth.getIdentityContext()).sub;
-      } catch {
-        logger.warn('codigo=GOOGLE_IDENTITY_UNAVAILABLE');
-      }
-      const fingerprint = studentDocument ? await deps.linking.fingerprint(studentDocument) : null;
-      if (await invalidateChangedDestination(fingerprint, sub)) await storage.clearClassOwner();
+    if (state.status !== 'in_progress' || state.tabId !== tabId) {
+      logger.warn('auto_report etapa=lease codigo=FETCH_LEASE_MISMATCH');
+      return false;
     }
+    logger.info('auto_report etapa=mensaje_valido');
+
+    // Automatic results are stored unbound: only a confirmed sync binds them to an account.
+    let sub: string | undefined;
+    let identityKnown = false;
+    try {
+      if ((await deps.googleAuth.getConnectionStatus()).status === 'CONNECTED') {
+        sub = (await deps.googleAuth.getIdentityContext()).sub;
+        identityKnown = true;
+      }
+    } catch {
+      logger.warn('auto_report etapa=identidad_google codigo=GOOGLE_IDENTITY_UNAVAILABLE');
+    }
+    logger.info(`auto_report etapa=identidad_google disponible=${identityKnown}`);
+
+    // Classes are saved before any linking check: a stale link must never discard a valid result.
     const saved = await persist(response);
-    return saved.success === response.success && (saved.success || saved.errorCode !== 'PERSISTENCE_ERROR');
+    logger.info(`auto_report etapa=persistencia exito=${saved.success === response.success}`);
+
+    if (deps.linking) {
+      try {
+        const linked = await deps.linking.get();
+        logger.info(`auto_report etapa=vinculacion existente=${linked !== null}`);
+        if (linked && identityKnown) {
+          let fingerprint: string | null = null;
+          if (studentDocument) {
+            try {
+              fingerprint = await deps.linking.fingerprint(studentDocument);
+              logger.info('auto_report etapa=fingerprint generado=true');
+            } catch {
+              logger.error('auto_report etapa=fingerprint codigo=FINGERPRINT_FAILED');
+            }
+          } else {
+            logger.warn('auto_report etapa=fingerprint codigo=STUDENT_IDENTIFIER_MISSING');
+          }
+          const changed = await invalidateChangedDestination(fingerprint, sub);
+          logger.info(`auto_report etapa=contexto_vinculacion coincide=${!changed}`);
+          if (changed) await storage.clearClassOwner();
+        }
+      } catch {
+        logger.error('auto_report etapa=vinculacion codigo=LINK_DATA_UNREADABLE');
+      }
+    }
+
+    const ok = saved.success === response.success && (saved.success || saved.errorCode !== 'PERSISTENCE_ERROR');
+    logger.info(`auto_report etapa=respuesta ok=${ok}`);
+    return ok;
   }
 
   return (message: unknown, sender: MessageSenderInfo): Promise<unknown> | undefined => {
