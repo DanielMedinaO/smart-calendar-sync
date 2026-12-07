@@ -7,6 +7,11 @@ export const MESSAGE_PONG = 'PONG';
 export const MESSAGE_GET_SMART_CLASSES = 'GET_SMART_CLASSES';
 export const MESSAGE_FETCH_SMART_CLASSES = 'FETCH_SMART_CLASSES';
 export const MESSAGE_SMART_STATUS = 'SMART_STATUS';
+export const MESSAGE_SMART_FETCH_STARTED = 'SMART_FETCH_STARTED';
+export const MESSAGE_SMART_FETCH_COMPLETED = 'SMART_FETCH_COMPLETED';
+export const MESSAGE_SMART_FETCH_FAILED = 'SMART_FETCH_FAILED';
+export const MESSAGE_GET_CACHED_SMART_CLASSES = 'GET_CACHED_SMART_CLASSES';
+export const MESSAGE_CLEAR_SMART_DATA = 'CLEAR_SMART_DATA';
 
 export interface PingMessage {
   type: typeof MESSAGE_PING;
@@ -37,14 +42,57 @@ export interface SmartStatusMessage {
   status: ScheduleProgressStatus;
 }
 
-export type ContentToExtensionMessage = SmartStatusMessage;
+/**
+ * Content script -> background: an automatic fetch wants to start. The background answers
+ * `{ granted }` and denies it when another tab is already fetching (lease kept in storage).
+ */
+export interface SmartFetchStartedMessage {
+  type: typeof MESSAGE_SMART_FETCH_STARTED;
+}
 
-export type PopupToBackgroundMessage = PingMessage | GetSmartClassesMessage;
+export interface SmartFetchStartedResponse {
+  granted: boolean;
+}
+
+/** Content script -> background: validated result of an automatic fetch (may hold no classes). */
+export interface SmartFetchCompletedMessage {
+  type: typeof MESSAGE_SMART_FETCH_COMPLETED;
+  result: SmartClassesSuccess;
+}
+
+/** Content script -> background: the automatic fetch failed; stored classes are kept. */
+export interface SmartFetchFailedMessage {
+  type: typeof MESSAGE_SMART_FETCH_FAILED;
+  result: SmartClassesFailure;
+}
+
+/** Popup -> background: read what is stored, without starting any query. */
+export interface GetCachedSmartClassesMessage {
+  type: typeof MESSAGE_GET_CACHED_SMART_CLASSES;
+}
+
+/** Popup -> background: delete every locally stored class and fetch state. */
+export interface ClearSmartDataMessage {
+  type: typeof MESSAGE_CLEAR_SMART_DATA;
+}
+
+export type ContentToExtensionMessage = SmartStatusMessage;
+export type ContentToBackgroundMessage =
+  | SmartFetchStartedMessage
+  | SmartFetchCompletedMessage
+  | SmartFetchFailedMessage;
+
+export type PopupToBackgroundMessage =
+  | PingMessage
+  | GetSmartClassesMessage
+  | GetCachedSmartClassesMessage
+  | ClearSmartDataMessage;
 export type BackgroundToContentMessage = FetchSmartClassesMessage;
 export type ExtensionMessage =
   | PopupToBackgroundMessage
   | BackgroundToContentMessage
-  | ContentToExtensionMessage;
+  | ContentToExtensionMessage
+  | ContentToBackgroundMessage;
 
 export interface SmartClassesSuccess {
   success: true;
@@ -98,6 +146,20 @@ export function isSmartStatusMessage(value: unknown): value is SmartStatusMessag
   );
 }
 
+export function isGetCachedSmartClassesMessage(
+  value: unknown,
+): value is GetCachedSmartClassesMessage {
+  return hasType(value) && value.type === MESSAGE_GET_CACHED_SMART_CLASSES;
+}
+
+export function isClearSmartDataMessage(value: unknown): value is ClearSmartDataMessage {
+  return hasType(value) && value.type === MESSAGE_CLEAR_SMART_DATA;
+}
+
+export function isSmartFetchStartedMessage(value: unknown): value is SmartFetchStartedMessage {
+  return hasType(value) && value.type === MESSAGE_SMART_FETCH_STARTED;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
@@ -105,7 +167,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 const isNullableString = (value: unknown): value is string | null =>
   value === null || typeof value === 'string';
 
-function isSmartClass(value: unknown): value is SmartClass {
+export function isSmartClass(value: unknown): value is SmartClass {
   return (
     isRecord(value) &&
     typeof value.id === 'string' &&
@@ -138,4 +200,28 @@ export function isSmartClassesResponse(value: unknown): value is SmartClassesRes
     isSmartErrorCode(value.errorCode) &&
     typeof value.errorMessage === 'string'
   );
+}
+
+export function isSmartFetchCompletedMessage(value: unknown): value is SmartFetchCompletedMessage {
+  return (
+    hasType(value) &&
+    value.type === MESSAGE_SMART_FETCH_COMPLETED &&
+    'result' in value &&
+    isSmartClassesResponse(value.result) &&
+    value.result.success
+  );
+}
+
+export function isSmartFetchFailedMessage(value: unknown): value is SmartFetchFailedMessage {
+  return (
+    hasType(value) &&
+    value.type === MESSAGE_SMART_FETCH_FAILED &&
+    'result' in value &&
+    isSmartClassesResponse(value.result) &&
+    !value.result.success
+  );
+}
+
+export function isSmartFetchStartedResponse(value: unknown): value is SmartFetchStartedResponse {
+  return isRecord(value) && typeof value.granted === 'boolean';
 }

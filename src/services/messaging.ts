@@ -1,4 +1,6 @@
 import {
+  MESSAGE_CLEAR_SMART_DATA,
+  MESSAGE_GET_CACHED_SMART_CLASSES,
   MESSAGE_GET_SMART_CLASSES,
   MESSAGE_PING,
   isPongMessage,
@@ -7,6 +9,7 @@ import {
   type PopupToBackgroundMessage,
   type SmartClassesResponse,
 } from '../models/messages';
+import { isCachedSmartClassesResponse, type CachedSmartClassesResponse } from '../models/storage.model';
 
 /** Subset of `chrome.runtime` needed here, so it can be faked in tests. */
 export interface MessageSender {
@@ -60,4 +63,20 @@ export async function requestSmartClasses(
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Reads what the background has stored. Never starts a query. */
+export async function requestCachedSmartClasses(
+  runtime: MessageSender,
+): Promise<CachedSmartClassesResponse> {
+  const response = await runtime.sendMessage({ type: MESSAGE_GET_CACHED_SMART_CLASSES });
+  if (!isCachedSmartClassesResponse(response)) {
+    throw new Error('Unexpected response to GET_CACHED_SMART_CLASSES');
+  }
+  return response;
+}
+
+/** Asks the background to delete every locally stored class. */
+export async function clearSmartData(runtime: MessageSender): Promise<void> {
+  await runtime.sendMessage({ type: MESSAGE_CLEAR_SMART_DATA });
 }

@@ -2,11 +2,17 @@
 
 Extensión de Chrome (Manifest V3) que sincronizará las clases de la plataforma SchoolPack de la academia SMART con Google Calendar.
 
-> **Estado: fase 2.1 (v0.2.1) — lectura de clases desde SchoolPack SMART con inicialización automática del calendario.** El popup consulta y muestra las próximas clases del estudiante autenticado. Todavía no hay OAuth, integración con Google Calendar, sincronización automática ni cancelaciones: Google Calendar sigue «Pendiente de conexión».
+> **Estado: fase 2.2 (v0.2.2) — recuperación automática, caché local y cierre del calendario.** El content script recupera las clases al cargar la página de horario de SchoolPack sin abrir el popup; el background las guarda en `chrome.storage.local` y el popup las lee de ahí. Todavía no hay OAuth, integración con Google Calendar, consultas periódicas ni cancelaciones: Google Calendar sigue «Pendiente de conexión».
 
 ## Cómo funciona
 
 ```
+Automático (al cargar la página):
+Content script ─SMART_FETCH_STARTED──▶ Background  (concede o niega el «lease» en storage)
+Content script ─SMART_FETCH_COMPLETED / SMART_FETCH_FAILED──▶ Background ──▶ chrome.storage.local
+Popup ──GET_CACHED_SMART_CLASSES──▶ Background (lee storage, sin consultar) · chrome.storage.onChanged
+
+Manual (botón «Actualizar clases»):
 Popup ──GET_SMART_CLASSES──▶ Background ──FETCH_SMART_CLASSES──▶ Content script (SchoolPack)
                                                                    │ SchoolPackInitializer (botón Horario)
                                                                    │ SmartService: fetch same-origin + XmlParser
@@ -20,16 +26,43 @@ Popup ◀──── SMART_STATUS (progreso: INITIALIZING_SCHEDULE / SCHEDULE_R
 4. El XML se interpreta con `DOMParser` en el content script (el service worker no tiene DOM). Las fechas sin offset se leen como hora de Colombia (UTC-05:00) y se normalizan a ISO 8601 (`2026-12-07T18:00:00-05:00`).
 5. El popup filtra las clases con inicio ≥ ahora, las ordena y muestra la próxima y, en una sección expandible, las demás.
 
+### Recuperación automática (0.2.2)
+
+`src/content/auto-run.ts` se ejecuta en el frame principal al cargar la página, **una sola vez por carga** (la promesa se memoiza; los cambios del DOM no reinician nada):
+
+1. Solo en `https://schoolpack.smart.edu.co/idiomas/*`; no hace nada si hay un campo de contraseña (login).
+2. Espera el botón `input#BUTTON2[value="Horario"]` (comprobación inmediata + `MutationObserver`, máximo 30 s; si no aparece, termina en silencio).
+3. Pide permiso al background (`SMART_FETCH_STARTED`). Si otra pestaña ya está consultando, lo niega.
+4. Ejecuta el mismo `createFetchHandler` (SchoolPackInitializer → SmartService) que usa el refresco manual, de modo que ambos comparten el single-flight.
+5. Envía `SMART_FETCH_COMPLETED` (puede traer 0 clases: es un resultado válido) o `SMART_FETCH_FAILED`.
+
+**Varias pestañas:** el permiso es un *lease* guardado en storage (`smartFetchState`: `tabId` + `startedAt`, caduca a los 60 s), no una variable del service worker. Solo la pestaña que lo posee puede publicar resultados.
+
+**Mensajes validados:** el background acepta los mensajes del ciclo de vida solo del frame principal (`frameId === 0`) de una pestaña `https://schoolpack.smart.edu.co` de esta extensión, con forma validada; `GET_CACHED_SMART_CLASSES`, `GET_SMART_CLASSES` y `CLEAR_SMART_DATA` solo desde páginas de la propia extensión.
+
+### Almacenamiento local
+
+`StorageService` (`src/services/storage.service.ts`) usa `chrome.storage.local` y no guarda estado propio, así que un service worker reiniciado lee lo mismo:
+
+- `smartClasses`: `{ schemaVersion, classes, fetchedAt, queryRange, lastSuccessfulFetch }`. Las clases se guardan sin el texto `notes` ni la respuesta XML.
+- `smartFetchState`: consulta en curso, pestaña propietaria y último error.
+- Solo se sobrescriben las clases tras una inicialización, consulta y validación correctas (una lista vacía válida sí cuenta). Un error de sesión, inicialización, red o XML **nunca** borra las clases anteriores.
+- El enlace «Borrar datos locales» del popup elimina ambas claves.
+
+### Popup (0.2.2)
+
+Al abrir lee la caché (sin consultar), filtra las clases ya finalizadas, muestra la próxima y la fecha de la última consulta exitosa, y se actualiza con `chrome.storage.onChanged`. «SchoolPack» aparece como *Conectado* solo con una pestaña abierta y sin error en la última consulta; con SchoolPack cerrado o sesión expirada muestra las últimas clases conocidas con el aviso de que pueden estar desactualizadas.
+
 ### Inicialización del calendario
 
-La consulta XML solo devuelve clases después de abrir el calendario con el botón **Horario**; antes puede devolver un XML vacío. Con cada actualización solicitada por el usuario, `SchoolPackInitializer` (`src/services/schoolpack-initializer.service.ts`):
+La consulta XML solo devuelve clases después de abrir el calendario con el botón **Horario**; antes puede devolver un XML vacío. En cada recuperación (automática o manual), `SchoolPackInitializer` (`src/services/schoolpack-initializer.service.ts`):
 
 1. Comprueba que la página es `https://schoolpack.smart.edu.co/idiomas/*` (`SMART_PAGE_REQUIRED`).
 2. Si el calendario ya está abierto **y listo**, no hace clic.
 3. Si no, localiza `input#BUTTON2[value="Horario"]` y comprueba que está habilitado (`SCHEDULE_BUTTON_NOT_FOUND`; si la página muestra un campo de contraseña, `AUTHENTICATION_REQUIRED`).
 4. Hace `click()` y espera con `MutationObserver` (documento principal e iframes del mismo origen), el evento `load` del iframe y un `PerformanceObserver`, sin `setTimeout` fijo. Máximo 15 s (`SCHEDULE_INITIALIZATION_TIMEOUT`). Todos los observadores, listeners y timers se liberan al terminar, expirar o cancelar (`pagehide`).
 5. Ejecuta la consulta existente (`SmartService` + `XmlParser`).
-6. Si el calendario lo abrió la extensión, intenta cerrarlo con su propio control de cierre; si lo abrió el usuario, lo deja abierto.
+6. Si el calendario lo abrió la extensión, lo cierra en un `finally` con su propio control de cierre (`span#gxp0_cls.gx-popup-close`; si GeneXus cambia el id, `span.gx-popup-close` **solo dentro del mismo modal**, que debe llevar el título «Calendario Ocupaciones Estudiante»), justo después de la consulta y el procesamiento XML; si lo abrió el usuario, lo deja abierto. No usa CSS, no elimina nodos y no toca el estado interno de GeneXus. Un fallo al cerrar solo se registra (`onCloseFailed`): las clases ya recuperadas no se descartan.
 
 **Señal de «calendario listo»** (que el modal o el iframe aparezcan no basta): el contenedor de DHTMLX Scheduler (`.dhx_cal_container`) existe, su documento está en `readyState === 'complete'` y el propio scheduler terminó su petición a `aschedulerrequesthandler` (se lee del Resource Timing de la página; la extensión no repite ni reproduce peticiones de GeneXus). En un clic nuevo solo cuentan peticiones posteriores al clic.
 
@@ -40,8 +73,9 @@ La consulta XML solo devuelve clases después de abrir el calendario con el bot�
 
 #### Pendiente de confirmar con el DOM real
 
-- **Cierre del calendario:** `SCHEDULE_CLOSE_SELECTOR` está en `null` a propósito (no se ha inspeccionado el modal ni su botón de cierre). Mientras no se configure, el calendario abierto por la extensión **se queda abierto**. Para configurarlo hace falta el `outerHTML` del botón de cierre del modal.
+- **Cierre del calendario:** `span#gxp0_cls.gx-popup-close` está confirmado. Sigue pendiente comprobar con el DOM real que el título «Calendario Ocupaciones Estudiante» aparece en el texto del modal (si no, el cierre se omite por seguridad) y si el modal se oculta o se elimina al cerrar.
 - `.dhx_cal_container` (contenedor del scheduler) y la señal de Resource Timing de `aschedulerrequesthandler` son suposiciones razonables sobre DHTMLX, aún no verificadas en la página real. Si el calendario nunca se considera listo, aparecerá `SCHEDULE_INITIALIZATION_TIMEOUT`.
+- La página exacta de «programación de clases»: hoy se identifica por la ruta `/idiomas/*` y la presencia del botón Horario; si hay otras páginas con ese botón, también se ejecutará allí.
 - Que el `click()` programático dispare el manejador de GeneXus (`data-gx-evt="5"`) igual que un clic manual.
 - `iframe[src*="wv0769"]` es solo una pista; la detección se basa en el contenedor real.
 
@@ -89,14 +123,17 @@ npm run build
 
 ### Comprobar que funciona
 
-- Abre el popup: el indicador de diagnóstico debe mostrar *«comunicación con el background activa (PING/PONG)»* y el pie de página, la versión `v0.2.1`.
+- Abre el popup: el indicador de diagnóstico debe mostrar *«comunicación con el background activa (PING/PONG)»* y el pie de página, la versión `v0.2.2`.
 - Entra en `https://schoolpack.smart.edu.co/idiomas/` y abre las DevTools: la consola debe mostrar `[Smart Calendar Sync] Content script loaded on SchoolPack.`
 
 ### Validar con una sesión real de SMART
 
 1. Recarga la extensión en `chrome://extensions` y **recarga (F5) las pestañas de SchoolPack ya abiertas** (el content script antiguo queda huérfano tras actualizar).
 2. Sin ninguna pestaña de SchoolPack: el popup debe mostrar «Sin pestaña abierta» y el botón **Abrir SchoolPack**.
-3. Inicia sesión en SchoolPack, sin pulsar Horario, y abre el popup: debe mostrar «Inicializando calendario de SMART...», la extensión abre el calendario sola y SchoolPack pasa a «Conectado», con la próxima clase, el desplegable «Más clases (n)» y «Última consulta exitosa».
+3. Inicia sesión en SchoolPack y, **sin abrir el popup ni pulsar Horario**, espera unos segundos: la extensión abre el calendario sola. Abre el popup después: debe mostrar «Conectado», la próxima clase, «Más clases (n)» y «Última consulta exitosa» (sin hacer otra consulta).
+   - Mientras el popup está abierto y se recupera, debe mostrar «Inicializando calendario de SMART...» y actualizarse solo al terminar.
+   - Con dos pestañas de SchoolPack recién cargadas, en Network solo una debe pedir `aschedulerrequesthandler.aspx`.
+   - Cierra todas las pestañas de SchoolPack: el popup conserva las clases con el aviso «pueden estar desactualizadas» y SchoolPack deja de aparecer como conectado.
    - Con el calendario abierto manualmente antes, no debe hacer un segundo clic y debe dejarlo abierto.
    - Si falla, anota el código de error mostrado y la consola de la pestaña (`[Smart Calendar Sync]`).
 4. Pulsa **Actualizar clases** (se deshabilita mientras consulta).
@@ -117,10 +154,10 @@ npm run build
 public/manifest.json   Manifest V3 (se copia a dist/)
 public/icons/          Iconos de la extensión (PNG para Chrome, SVG local)
 index.html             Popup
-src/background/        Service worker (módulo ES)
-src/content/           Content script (IIFE autocontenido) y fetch-handler (inicializador → consulta)
+src/background/        Service worker (módulo ES) y handlers de mensajes (handlers.ts)
+src/content/           Content script (IIFE autocontenido), auto-run y fetch-handler (inicializador → consulta)
 src/popup/             Lógica y estilos del popup
-src/services/          Mensajería, SmartService (smart.service.ts), SchoolPackInitializer y selección de pestañas
+src/services/          Mensajería, SmartService, SchoolPackInitializer, StorageService y selección de pestañas
 src/models/            Mensajes tipados, SmartClass y códigos de error
 src/utils/             Parser XML, utilidades DOM (esperas con observadores), fechas/zona horaria, formato, filtrado/orden, logger
 tests/                 Pruebas unitarias (fixtures sintéticos en tests/fixtures/)
@@ -135,8 +172,8 @@ tests/                 Pruebas unitarias (fixtures sintéticos en tests/fixtures
 
 ## Seguridad y permisos
 
-- Los permisos no cambian en 0.2.1. Permisos: `storage` (sin uso todavía) y `host_permissions` únicamente para `https://schoolpack.smart.edu.co/*` (necesario para localizar pestañas con `chrome.tabs.query`). No se piden `cookies`, `tabs` ni acceso a todos los sitios.
+- Los permisos no cambian en 0.2.2. Permisos: `storage` (caché local de clases) y `host_permissions` únicamente para `https://schoolpack.smart.edu.co/*` (necesario para localizar pestañas con `chrome.tabs.query`). No se piden `cookies`, `tabs` ni acceso a todos los sitios.
 - El content script solo se inyecta en `https://schoolpack.smart.edu.co/idiomas/*`, solo en el frame principal, y solo responde a mensajes de este background.
 - Los mensajes no admiten URLs: el endpoint es una constante. El único clic que realiza la extensión es sobre el botón Horario (y, cuando se configure, sobre el cierre de ese mismo calendario); no reserva, cancela ni modifica clases.
-- No se leen cookies ni tokens, no se almacenan contraseñas ni clases (solo en memoria del popup), no se imprimen respuestas XML, no se envían datos a servicios externos, no se cargan scripts remotos y no hay consultas periódicas.
+- No se leen cookies ni tokens, no se almacenan contraseñas; las clases se guardan solo en `chrome.storage.local` (sin `notes` ni XML) y se pueden borrar desde el popup; no se imprimen respuestas XML, no se envían datos a servicios externos, no se cargan scripts remotos y no hay consultas periódicas (solo una recuperación por carga de página).
 - Los datos del servidor se muestran con `textContent`; nunca con `innerHTML`.

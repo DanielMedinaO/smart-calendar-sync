@@ -1,0 +1,143 @@
+import { describe, expect, it } from 'vitest';
+import type { SmartClassesFailure, SmartClassesSuccess } from '../src/models/messages';
+import type { SmartClass } from '../src/models/smart-class.model';
+import { createFakeArea } from './fixtures/fake-storage';
+import {
+  FETCH_LEASE_MS,
+  StorageService,
+  isFetchInProgress,
+} from '../src/services/storage.service';
+
+const CLASS: SmartClass = {
+  id: '21',
+  name: 'INGA1',
+  level: 'INGA1',
+  classNumber: '17',
+  group: null,
+  campus: 'GUACARI',
+  classroom: null,
+  virtualLink: null,
+  startTime: '2026-12-07T18:00:00-05:00',
+  endTime: '2026-12-07T19:30:00-05:00',
+  durationMinutes: 90,
+  notes: 'Nivel: INGA1 - Grupo: Por asignar',
+};
+
+const success = (classes: SmartClass[], fetchedAt = '2026-12-05T15:00:00.000Z'): SmartClassesSuccess => ({
+  success: true,
+  classes,
+  fetchedAt,
+  skippedCount: 0,
+});
+const failure: SmartClassesFailure = {
+  success: false,
+  errorCode: 'SESSION_EXPIRED',
+  errorMessage: 'expired',
+  fetchedAt: '2026-12-06T15:00:00.000Z',
+};
+
+describe('StorageService', () => {
+  it('persists the classes with schema version, range and timestamps, without notes', async () => {
+    const area = createFakeArea();
+    await new StorageService(area).saveSuccess(success([CLASS]));
+
+    const data = await new StorageService(area).getData();
+    expect(data).toMatchObject({
+      schemaVersion: 1,
+      fetchedAt: '2026-12-05T15:00:00.000Z',
+      lastSuccessfulFetch: '2026-12-05T15:00:00.000Z',
+      queryRange: { from: '2026-12-01', to: '2027-01-01' },
+    });
+    expect(data?.classes).toHaveLength(1);
+    expect(JSON.stringify(area.data)).not.toContain('Por asignar');
+  });
+
+  it('recovers the data with a brand-new instance, as after a service worker restart', async () => {
+    const area = createFakeArea();
+    await new StorageService(area).saveSuccess(success([CLASS]));
+    const restarted = new StorageService(area);
+    expect((await restarted.getData())?.classes[0]?.id).toBe('21');
+  });
+
+  it('keeps the stored classes when a fetch fails, and records the error', async () => {
+    const area = createFakeArea();
+    const storage = new StorageService(area);
+    await storage.saveSuccess(success([CLASS]));
+    await storage.saveFailure(failure);
+
+    expect((await storage.getData())?.classes).toHaveLength(1);
+    expect((await storage.getFetchState()).lastError).toMatchObject({ errorCode: 'SESSION_EXPIRED' });
+  });
+
+  it('distinguishes a valid empty result from a failure', async () => {
+    const storage = new StorageService(createFakeArea());
+    await storage.saveFailure(failure);
+    expect(await storage.getData()).toBeNull();
+
+    await storage.saveSuccess(success([]));
+    expect((await storage.getData())?.classes).toEqual([]);
+    expect((await storage.getFetchState()).lastError).toBeNull();
+  });
+
+  it('ignores corrupt or other-version data', async () => {
+    const area = createFakeArea();
+    area.data.smartClasses = { schemaVersion: 99, classes: [] };
+    area.data.smartFetchState = 'garbage';
+    const storage = new StorageService(area);
+    expect(await storage.getData()).toBeNull();
+    expect((await storage.getFetchState()).status).toBe('idle');
+  });
+
+  it('clears the classes and the fetch state', async () => {
+    const area = createFakeArea();
+    const storage = new StorageService(area);
+    await storage.saveSuccess(success([CLASS]));
+    await storage.clear();
+    expect(area.data).toEqual({});
+  });
+});
+
+describe('fetch lease (concurrent queries)', () => {
+  it('grants only one tab at a time and lets the same tab continue', async () => {
+    const storage = new StorageService(createFakeArea());
+    const results = await Promise.all([
+      storage.beginFetch({ tabId: 1 }),
+      storage.beginFetch({ tabId: 2 }),
+      storage.beginFetch({ tabId: 3 }),
+    ]);
+    expect(results).toEqual([true, false, false]);
+    expect(await storage.beginFetch({ tabId: 1 })).toBe(true);
+  });
+
+  it('frees the lease after a result and when it expires', async () => {
+    let now = new Date('2026-12-05T15:00:00Z');
+    const storage = new StorageService(createFakeArea(), () => now);
+    expect(await storage.beginFetch({ tabId: 1 })).toBe(true);
+    expect(await storage.beginFetch({ tabId: 2 })).toBe(false);
+
+    now = new Date(now.getTime() + FETCH_LEASE_MS + 1);
+    expect(await storage.beginFetch({ tabId: 2 })).toBe(true);
+
+    await storage.saveSuccess(success([]));
+    expect(await storage.beginFetch({ tabId: 3 })).toBe(true);
+  });
+
+  it('lets a manual refresh proceed during an automatic fetch', async () => {
+    const storage = new StorageService(createFakeArea());
+    await storage.beginFetch({ tabId: 1 });
+    expect(await storage.beginFetch({ force: true })).toBe(true);
+  });
+
+  it('treats a stale in-progress mark as not in progress', () => {
+    const state = {
+      schemaVersion: 1 as const,
+      status: 'in_progress' as const,
+      startedAt: '2026-12-05T15:00:00.000Z',
+      tabId: 1,
+      lastError: null,
+    };
+    const start = Date.parse(state.startedAt);
+    expect(isFetchInProgress(state, start + 1000)).toBe(true);
+    expect(isFetchInProgress(state, start + FETCH_LEASE_MS)).toBe(false);
+  });
+});

@@ -19,11 +19,12 @@ export const SCHEDULE_FRAME_SELECTOR = 'iframe[src*="wv0769" i]';
 export const SCHEDULER_CONTAINER_SELECTOR = '.dhx_cal_container';
 /** The scheduler itself requests this handler; its completion is the "data ready" signal. */
 export const SCHEDULER_DATA_REQUEST_FRAGMENT = 'aschedulerrequesthandler';
-/**
- * Selector of the schedule modal's own close control. Deliberately unset: it has not been
- * inspected yet, and no selector is guessed. While `null`, the schedule is left open.
- */
-export const SCHEDULE_CLOSE_SELECTOR: string | null = null;
+/** Close control of the schedule popup (id identified in the real page). */
+export const SCHEDULE_CLOSE_SELECTOR = 'span#gxp0_cls.gx-popup-close';
+/** GeneXus may generate another popup id; then the class is searched inside the same modal only. */
+export const SCHEDULE_CLOSE_FALLBACK_SELECTOR = 'span.gx-popup-close';
+/** Title of the modal that owns the close control. */
+export const SCHEDULE_MODAL_TITLE = 'Calendario Ocupaciones Estudiante';
 
 export const SCHEDULE_INIT_TIMEOUT_MS = 15_000;
 const CLOSE_TIMEOUT_MS = 3_000;
@@ -100,6 +101,7 @@ export interface SchoolPackInitializerOptions {
   timeoutMs?: number;
   /** See `SCHEDULE_CLOSE_SELECTOR`. */
   closeSelector?: string | null;
+  closeFallbackSelector?: string | null;
   closeTimeoutMs?: number;
   hasDataLoaded?: DataLoadedProbe;
   now?: () => number;
@@ -109,6 +111,11 @@ export interface RunOptions {
   /** Cancels the wait (e.g. the page is being left). */
   signal?: AbortSignal;
   onStatus?: (status: ScheduleProgressStatus) => void;
+  /**
+   * Called when a schedule opened by the extension could not be closed. It is informational:
+   * the task result is still returned.
+   */
+  onCloseFailed?: () => void;
 }
 
 /**
@@ -123,6 +130,7 @@ export class SchoolPackInitializer {
   readonly #location: Pick<Location, 'origin' | 'pathname'>;
   readonly #timeoutMs: number;
   readonly #closeSelector: string | null;
+  readonly #closeFallbackSelector: string | null;
   readonly #closeTimeoutMs: number;
   readonly #hasDataLoaded: DataLoadedProbe;
   readonly #now: () => number;
@@ -134,6 +142,10 @@ export class SchoolPackInitializer {
     this.#timeoutMs = options.timeoutMs ?? SCHEDULE_INIT_TIMEOUT_MS;
     this.#closeSelector =
       options.closeSelector === undefined ? SCHEDULE_CLOSE_SELECTOR : options.closeSelector;
+    this.#closeFallbackSelector =
+      options.closeFallbackSelector === undefined
+        ? SCHEDULE_CLOSE_FALLBACK_SELECTOR
+        : options.closeFallbackSelector;
     this.#closeTimeoutMs = options.closeTimeoutMs ?? CLOSE_TIMEOUT_MS;
     this.#hasDataLoaded = options.hasDataLoaded ?? hasSchedulerDataLoaded;
     this.#now = options.now ?? Date.now;
@@ -163,7 +175,13 @@ export class SchoolPackInitializer {
       return await task();
     } finally {
       // Only a schedule this extension opened is closed; a manually opened one stays.
-      if (session.openedByExtension) await this.#closeSchedule();
+      if (session.openedByExtension && !(await this.#closeSchedule())) {
+        try {
+          options.onCloseFailed?.();
+        } catch {
+          // A failing observer must not affect the retrieved classes.
+        }
+      }
     }
   }
 
@@ -256,12 +274,33 @@ export class SchoolPackInitializer {
     return button;
   }
 
-  /** Best effort, using only the configured close control. Never throws. */
-  async #closeSchedule(): Promise<void> {
-    if (this.#closeSelector === null) return;
+  /**
+   * The close control of the modal that holds the schedule: the nearest ancestor of the
+   * schedule that contains one, and only if that modal carries the expected title. The
+   * rest of the page is never searched, so no other popup can be closed by mistake.
+   */
+  #findCloseButton(host: Element): HTMLElement | null {
+    const selectors = [this.#closeSelector, this.#closeFallbackSelector].filter(
+      (selector): selector is string => selector !== null,
+    );
+    for (let node = host.parentElement; node; node = node.parentElement) {
+      if (node === this.#document.body || node === this.#document.documentElement) return null;
+      for (const selector of selectors) {
+        const candidate = node.querySelector<HTMLElement>(selector);
+        if (!candidate) continue;
+        const title = (node.textContent ?? '').replace(/\s+/g, ' ').toLowerCase();
+        return title.includes(SCHEDULE_MODAL_TITLE.toLowerCase()) ? candidate : null;
+      }
+    }
+    return null;
+  }
+
+  /** Best effort, using only the modal's own close control. Never throws; true when closed. */
+  async #closeSchedule(): Promise<boolean> {
     try {
-      const closeButton = this.#document.querySelector<HTMLElement>(this.#closeSelector);
-      if (!closeButton || !isElementEnabled(closeButton)) return;
+      const context = findScheduleContext(this.#document);
+      const closeButton = context ? this.#findCloseButton(context.host) : null;
+      if (!closeButton || !isElementEnabled(closeButton)) return false;
       closeButton.click();
       await waitFor(
         (watch) => {
@@ -272,8 +311,10 @@ export class SchoolPackInitializer {
         },
         { timeoutMs: this.#closeTimeoutMs },
       );
+      return true;
     } catch {
       // The schedule simply stays open.
+      return false;
     }
   }
 }

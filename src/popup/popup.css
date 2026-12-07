@@ -304,6 +304,18 @@ body {
   font-size: 11px;
 }
 
+.link-button {
+  margin: 4px 16px 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 .footer {
   display: flex;
   justify-content: space-between;

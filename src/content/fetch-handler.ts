@@ -9,6 +9,7 @@ export interface FetchHandlerDeps {
   fetchClasses: () => Promise<SmartClassesResponse>;
   notify?: (status: ScheduleProgressStatus) => void;
   signal?: AbortSignal;
+  onCloseFailed?: () => void;
   now?: () => Date;
 }
 
@@ -24,6 +25,7 @@ export function createFetchHandler(deps: FetchHandlerDeps): () => Promise<SmartC
       return await deps.initializer.run(deps.fetchClasses, {
         signal: deps.signal,
         onStatus: deps.notify,
+        onCloseFailed: deps.onCloseFailed,
       });
     } catch (error) {
       const fetchedAt = now().toISOString();

@@ -1,4 +1,6 @@
 import type { SmartClassesResponse } from '../models/messages';
+import type { CachedSmartClassesResponse } from '../models/storage.model';
+import { isFetchInProgress } from '../services/storage.service';
 
 export type StatusState = 'loading' | 'ok' | 'pending' | 'error';
 
@@ -57,4 +59,80 @@ export function describeSmartStatus(response: SmartClassesResponse): SmartStatus
     default:
       return { state: 'error', label: 'Error de consulta', notice: response.errorMessage, offerPortal: false };
   }
+}
+
+export interface CachedView {
+  status: SmartStatusView;
+  /** Classes are shown but may not reflect SMART right now. */
+  stale: boolean;
+  inProgress: boolean;
+}
+
+const STALE_NOTICE = 'Mostrando las últimas clases conocidas; pueden estar desactualizadas.';
+
+/**
+ * Status derived only from what is stored plus whether a SchoolPack tab exists. Stored
+ * classes never make SchoolPack look connected: that needs an open tab and a last fetch
+ * that did not fail.
+ */
+export function describeCachedState(cache: CachedSmartClassesResponse, nowMs: number): CachedView {
+  const hasData = cache.data !== null;
+  const withStale = (view: SmartStatusView): SmartStatusView =>
+    hasData ? { ...view, notice: [view.notice, STALE_NOTICE].filter(Boolean).join(' ') } : view;
+
+  if (isFetchInProgress(cache.fetchState, nowMs)) {
+    return {
+      status: {
+        state: 'loading',
+        label: 'Consultando…',
+        notice: 'Inicializando calendario de SMART...',
+        offerPortal: false,
+      },
+      stale: hasData,
+      inProgress: true,
+    };
+  }
+
+  if (!cache.smartTabOpen) {
+    return {
+      status: withStale({
+        state: 'pending',
+        label: 'SchoolPack cerrado',
+        notice: hasData ? null : 'Abre SchoolPack e inicia sesión para consultar tus clases.',
+        offerPortal: true,
+      }),
+      stale: hasData,
+      inProgress: false,
+    };
+  }
+
+  const { lastError } = cache.fetchState;
+  if (lastError) {
+    const view = describeSmartStatus({
+      success: false,
+      errorCode: lastError.errorCode,
+      errorMessage: lastError.errorMessage,
+      fetchedAt: lastError.at,
+    });
+    return { status: withStale(view), stale: hasData, inProgress: false };
+  }
+
+  if (hasData) {
+    return {
+      status: { state: 'ok', label: 'Conectado', notice: null, offerPortal: false },
+      stale: false,
+      inProgress: false,
+    };
+  }
+
+  return {
+    status: {
+      state: 'pending',
+      label: 'Sin consultar',
+      notice: 'SchoolPack está abierto. Pulsa «Actualizar clases» para consultar tus clases.',
+      offerPortal: false,
+    },
+    stale: false,
+    inProgress: false,
+  };
 }

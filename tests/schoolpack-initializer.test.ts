@@ -11,7 +11,10 @@ import {
 const PAGE = { origin: 'https://schoolpack.smart.edu.co', pathname: '/idiomas/home.aspx' };
 const RealObserver = MutationObserver;
 let observers: { disconnected: boolean }[] = [];
-const state = { dataLoaded: false };
+const state: { dataLoaded: boolean; host: () => Element } = {
+  dataLoaded: false,
+  host: () => document.body,
+};
 
 function buttonHtml(attributes = ''): string {
   return `<input id="BUTTON2" name="BUTTON2" type="button" value="Horario" title="Horario" class="SpecialButtons" data-gx-evt="5" ${attributes} />`;
@@ -29,7 +32,7 @@ function wireButton(onClick: () => void = () => undefined): () => number {
   document.getElementById('BUTTON2')?.addEventListener('click', () => {
     clicks += 1;
     onClick();
-    setTimeout(() => document.body.append(makeContainer()), 5);
+    setTimeout(() => state.host().append(makeContainer()), 5);
     setTimeout(() => {
       state.dataLoaded = true;
       document.body.append(document.createElement('span'));
@@ -60,6 +63,7 @@ async function codeOf(promise: Promise<unknown>): Promise<string | undefined> {
 beforeEach(() => {
   observers = [];
   state.dataLoaded = false;
+  state.host = () => document.body;
   class SpyObserver extends RealObserver {
     disconnected = false;
     constructor(callback: MutationCallback) {
@@ -255,64 +259,98 @@ describe('single flight', () => {
 });
 
 describe('restoring the visual state', () => {
-  const CLOSE = '#schedule-close';
+  const TITLE = 'Calendario Ocupaciones Estudiante';
 
-  function withCloseButton(): () => number {
-    const close = document.createElement('button');
-    close.id = 'schedule-close';
+  /** Popup like GeneXus renders it: header with title and close span, then the body. */
+  function popup(closeId = 'gxp0_cls', title = TITLE): { closes: () => number; modal: HTMLElement } {
+    const modal = document.createElement('div');
+    modal.innerHTML = `<div><span>${title}</span><span class="PopupHeaderButton gx-popup-close" id="${closeId}"></span></div><div class="body"></div>`;
     let closes = 0;
-    close.addEventListener('click', () => {
+    modal.querySelector('.gx-popup-close')?.addEventListener('click', () => {
       closes += 1;
       document.querySelector('.dhx_cal_container')?.remove();
     });
-    document.body.append(close);
-    return () => closes;
+    document.body.append(modal);
+    return { closes: () => closes, modal };
+  }
+
+  function setup(closeId?: string, title?: string): { closes: () => number; modal: HTMLElement } {
+    document.body.innerHTML = buttonHtml();
+    const p = popup(closeId, title);
+    state.host = () => p.modal.querySelector('.body') ?? document.body;
+    wireButton();
+    return p;
   }
 
   it('closes, with its own close control, a calendar the extension opened', async () => {
-    document.body.innerHTML = buttonHtml();
-    wireButton();
-    const closes = withCloseButton();
-
-    await create({ closeSelector: CLOSE }).run(async () => 'x');
-
+    const { closes } = setup();
+    await create().run(async () => 'x');
     expect(closes()).toBe(1);
     expect(document.querySelector('.dhx_cal_container')).toBeNull();
   });
 
+  it('falls back to .gx-popup-close inside the same modal when the id changes', async () => {
+    const { closes } = setup('gxp1_cls');
+    await create().run(async () => 'x');
+    expect(closes()).toBe(1);
+  });
+
+  it('never clicks a close control of another popup or of a modal with another title', async () => {
+    const other = setup('gxp0_cls', 'Otro modal');
+    const onCloseFailed = vi.fn();
+    await create().run(async () => 'x', { onCloseFailed });
+    expect(other.closes()).toBe(0);
+    expect(onCloseFailed).toHaveBeenCalledTimes(1);
+  });
+
   it('closes the calendar even when the task fails', async () => {
-    document.body.innerHTML = buttonHtml();
-    wireButton();
-    const closes = withCloseButton();
+    const { closes } = setup();
     await expect(
-      create({ closeSelector: CLOSE }).run(async () => {
+      create().run(async () => {
         throw new Error('query failed');
       }),
     ).rejects.toThrow('query failed');
     expect(closes()).toBe(1);
   });
 
+  it('keeps the task result and reports when the close control is missing', async () => {
+    document.body.innerHTML = buttonHtml();
+    wireButton();
+    const onCloseFailed = vi.fn();
+
+    const result = await create({ closeTimeoutMs: 50 }).run(async () => 'classes', { onCloseFailed });
+
+    expect(result).toBe('classes');
+    expect(onCloseFailed).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the task result when the close click does not close the calendar', async () => {
+    const { modal } = setup();
+    modal.querySelector('.gx-popup-close')?.replaceWith(modal.querySelector('.gx-popup-close')!.cloneNode(true));
+    const onCloseFailed = vi.fn();
+    const result = await create({ closeTimeoutMs: 50 }).run(async () => 'classes', { onCloseFailed });
+    expect(result).toBe('classes');
+    expect(onCloseFailed).toHaveBeenCalledTimes(1);
+  });
+
   it('leaves a calendar the user opened manually untouched', async () => {
     document.body.innerHTML = buttonHtml();
-    document.body.append(makeContainer());
+    const { closes, modal } = popup();
+    modal.querySelector('.body')?.append(makeContainer());
     state.dataLoaded = true;
-    const closes = withCloseButton();
+    const onCloseFailed = vi.fn();
 
-    await create({ closeSelector: CLOSE }).run(async () => 'x');
+    await create().run(async () => 'x', { onCloseFailed });
 
     expect(closes()).toBe(0);
+    expect(onCloseFailed).not.toHaveBeenCalled();
     expect(document.querySelector('.dhx_cal_container')).not.toBeNull();
   });
 
-  it('leaves the calendar open when no close control is configured', async () => {
-    document.body.innerHTML = buttonHtml();
-    wireButton();
-    const closes = withCloseButton();
-
-    await create().run(async () => 'x');
-
+  it('does not close when closing is disabled', async () => {
+    const { closes } = setup();
+    await create({ closeSelector: null, closeFallbackSelector: null }).run(async () => 'x');
     expect(closes()).toBe(0);
-    expect(document.querySelector('.dhx_cal_container')).not.toBeNull();
   });
 });
 

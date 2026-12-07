@@ -1,13 +1,23 @@
 import './popup.css';
 import { isSmartStatusMessage, type SmartClassesResponse } from '../models/messages';
-import type { SmartClass } from '../models/smart-class.model';
-import { requestSmartClasses, sendPing } from '../services/messaging';
+import {
+  STORAGE_KEY_CLASSES,
+  STORAGE_KEY_FETCH_STATE,
+  toSmartClass,
+  type CachedSmartClassesResponse,
+} from '../models/storage.model';
+import {
+  clearSmartData,
+  requestCachedSmartClasses,
+  requestSmartClasses,
+  sendPing,
+} from '../services/messaging';
 import { SMART_PORTAL_URL } from '../services/smart-constants';
 import { isSmartTabUrl } from '../services/smart-tabs.service';
 import { selectUpcoming } from '../utils/class-utils';
 import { formatDateTime } from '../utils/format';
 import { renderClassList, renderMessage, renderNextClass } from './render';
-import { describeSmartStatus, type StatusState } from './status';
+import { describeCachedState, describeSmartStatus, type StatusState } from './status';
 
 type DiagnosticState = 'checking' | 'ok' | 'error';
 
@@ -27,12 +37,15 @@ const ui = {
   upcomingSummary: byId('upcoming-summary'),
   upcomingList: byId('upcoming-list'),
   lastUpdated: byId('last-updated'),
+  clearData: byId<HTMLButtonElement>('clear-data'),
   refresh: byId<HTMLButtonElement>('refresh-button'),
   refreshLabel: byId('refresh-label'),
 };
 
-/** Classes from the last successful query. Kept in memory only, never persisted. */
-let lastSuccess: { classes: SmartClass[]; fetchedAt: string } | undefined;
+/** Last read of the stored data; the popup keeps no classes of its own. */
+let cache: CachedSmartClassesResponse | undefined;
+/** Result of the last manual refresh when storage cannot explain it (e.g. content script missing). */
+let manualFailure: SmartClassesResponse | undefined;
 let loading = false;
 
 function setDiagnostic(state: DiagnosticState, text: string): void {
@@ -68,22 +81,35 @@ function setNotice(text: string | null, offerPortal: boolean): void {
   ui.openPortal.hidden = !offerPortal;
 }
 
-/** `fresh`: the latest query succeeded, so an empty upcoming list is a real result. */
-function renderClasses(fresh: boolean): void {
-  ui.lastUpdated.hidden = !lastSuccess;
-  if (!lastSuccess) {
+/** Everything shown is derived from the stored cache, re-evaluated against the current time. */
+function render(): void {
+  if (loading || !cache) return;
+  const now = new Date();
+  const view = describeCachedState(cache, now.getTime());
+
+  const override = manualFailure && !view.inProgress ? describeSmartStatus(manualFailure) : undefined;
+  const status = override ?? view.status;
+  setStatus(status.state, status.label);
+  setNotice(status.notice, status.offerPortal);
+  setRefreshEnabled(!view.inProgress);
+
+  const { data } = cache;
+  ui.lastUpdated.hidden = !data;
+  ui.clearData.hidden = !data;
+  if (!data) {
     ui.upcoming.hidden = true;
+    renderMessage(ui.nextClass, 'Aún no hay información de clases.');
     return;
   }
 
-  ui.lastUpdated.textContent = `Última consulta exitosa: ${formatDateTime(lastSuccess.fetchedAt)}`;
-
-  // Re-evaluated on every render so "upcoming" reflects the current instant.
-  const [next, ...others] = selectUpcoming(lastSuccess.classes, new Date());
+  ui.lastUpdated.textContent = `Última consulta exitosa: ${formatDateTime(data.lastSuccessfulFetch)}`;
+  const [next, ...others] = selectUpcoming(data.classes.map(toSmartClass), now);
   if (!next) {
     renderMessage(
       ui.nextClass,
-      fresh ? 'No hay clases próximas disponibles este mes.' : 'Aún no hay información de clases.',
+      view.stale
+        ? 'No hay clases próximas en los datos almacenados.'
+        : 'No hay clases próximas disponibles este mes.',
     );
     ui.upcoming.hidden = true;
     return;
@@ -95,18 +121,19 @@ function renderClasses(fresh: boolean): void {
   renderClassList(ui.upcomingList, others);
 }
 
-function applyResponse(response: SmartClassesResponse): void {
-  const view = describeSmartStatus(response);
-  setStatus(view.state, view.label);
-  setNotice(view.notice, view.offerPortal);
+async function refreshCache(): Promise<void> {
+  try {
+    cache = await requestCachedSmartClasses(chrome.runtime);
+  } catch {
+    setStatus('error', 'Error de lectura');
+    setNotice('No fue posible leer los datos de la extensión.', false);
+    return;
+  }
+  render();
+}
 
-  if (response.success) {
-    lastSuccess = { classes: response.classes, fetchedAt: response.fetchedAt };
-  }
-  renderClasses(response.success);
-  if (!response.success && !lastSuccess) {
-    renderMessage(ui.nextClass, 'Aún no hay información de clases.');
-  }
+function setRefreshEnabled(enabled: boolean): void {
+  ui.refresh.disabled = !enabled;
 }
 
 function setLoading(value: boolean): void {
@@ -117,22 +144,28 @@ function setLoading(value: boolean): void {
   if (value) {
     setStatus('loading', 'Consultando…');
     setNotice(null, false);
-    if (!lastSuccess) renderMessage(ui.nextClass, 'Consultando clases…');
+    if (!cache?.data) renderMessage(ui.nextClass, 'Consultando clases…');
   }
 }
 
 async function loadClasses(): Promise<void> {
   if (loading) return;
+  manualFailure = undefined;
   setLoading(true);
   try {
-    applyResponse(await requestSmartClasses(chrome.runtime));
+    const response = await requestSmartClasses(chrome.runtime);
+    if (!response.success) manualFailure = response;
   } catch {
-    setStatus('error', 'Error de consulta');
-    setNotice('No fue posible comunicarse con la extensión. Vuelve a intentarlo.', false);
-    if (!lastSuccess) renderMessage(ui.nextClass, 'Aún no hay información de clases.');
+    manualFailure = {
+      success: false,
+      errorCode: 'UNKNOWN',
+      errorMessage: 'No fue posible comunicarse con la extensión. Vuelve a intentarlo.',
+      fetchedAt: new Date().toISOString(),
+    };
   } finally {
     setLoading(false);
   }
+  await refreshCache();
 }
 
 // Progress reported by the SchoolPack content script while a query is running.
@@ -150,10 +183,26 @@ chrome.runtime.onMessage.addListener((message: unknown, sender) => {
 });
 
 ui.refresh.addEventListener('click', () => void loadClasses());
+ui.clearData.addEventListener('click', () => {
+  void clearSmartData(chrome.runtime).then(refreshCache);
+});
+
+// Automatic fetches finish while the popup is open: follow the stored data.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local') return;
+  if (STORAGE_KEY_CLASSES in changes || STORAGE_KEY_FETCH_STATE in changes) {
+    // New stored classes mean a fetch succeeded, so an older manual failure no longer applies.
+    if (!loading && STORAGE_KEY_CLASSES in changes) manualFailure = undefined;
+    void refreshCache();
+  }
+});
+
+// "Upcoming" depends on the current time, so keep it fresh while the popup stays open.
+setInterval(render, 60_000);
 ui.openPortal.addEventListener('click', () => {
   void chrome.tabs.create({ url: SMART_PORTAL_URL });
 });
 
 renderVersion();
 void runDiagnostic();
-void loadClasses();
+void refreshCache();
