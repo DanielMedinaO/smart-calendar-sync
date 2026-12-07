@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Smart Calendar Sync</title>
+  </head>
+  <body>
+    <main class="popup">
+      <header class="header">
+        <img class="header__logo" src="./icons/logo.svg" width="36" height="36" alt="" />
+        <div>
+          <h1 class="header__title">Smart Calendar Sync</h1>
+          <p class="header__subtitle">Your English classes, synchronized.</p>
+        </div>
+      </header>
+
+      <section class="section" aria-label="Estado de conexiones">
+        <ul class="status-list">
+          <li class="status">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 3 2 8l10 5 8-4v6h2V8L12 3z" />
+              <path d="M6 12.5V16c0 1.7 2.7 3 6 3s6-1.3 6-3v-3.5l-6 3-6-3z" />
+            </svg>
+            <span class="status__label">SchoolPack</span>
+            <span class="status__value" id="smart-status" data-state="loading">
+              <span class="dot" aria-hidden="true"></span><span id="smart-status-text">Comprobando…</span>
+            </span>
+          </li>
+          <li class="status">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M7 2v2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2V2h-2v2H9V2H7zm-2 8h14v10H5V10z" />
+            </svg>
+            <span class="status__label">Google Calendar</span>
+            <span class="status__value"><span class="dot" aria-hidden="true"></span>Pendiente de conexión</span>
+          </li>
+        </ul>
+        <p class="notice" id="smart-notice" role="status" hidden></p>
+        <button class="button button--secondary" id="open-schoolpack" type="button" hidden>
+          Abrir SchoolPack
+        </button>
+      </section>
+
+      <section class="section card" aria-labelledby="next-class-title">
+        <h2 class="section__title" id="next-class-title">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16zm.5-13H11v6l5.2 3.1.8-1.2-4.5-2.7V7z" />
+          </svg>
+          Próxima clase
+        </h2>
+        <div id="next-class">
+          <p class="card__empty">Aún no hay información de clases.</p>
+        </div>
+      </section>
+
+      <details class="section upcoming" id="upcoming" hidden>
+        <summary id="upcoming-summary">Más clases</summary>
+        <ul class="class-list" id="upcoming-list"></ul>
+      </details>
+
+      <p class="last-updated" id="last-updated" hidden></p>
+
+      <button class="button" id="refresh-button" type="button">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 4V1L8 5l4 4V6a6 6 0 0 1 5.7 7.9l1.5 1.5A8 8 0 0 0 12 4zm-5.7 3.1-1.5-1.5A8 8 0 0 0 12 20v3l4-4-4-4v3a6 6 0 0 1-5.7-7.9z" />
+        </svg>
+        <span id="refresh-label">Actualizar clases</span>
+      </button>
+
+      <p class="diagnostic" id="diagnostic" data-state="checking" role="status">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="diagnostic-text">Diagnóstico: comprobando…</span>
+      </p>
+
+      <footer class="footer">
+        <span>Smart Calendar Sync</span>
+        <span id="version">v–</span>
+      </footer>
+    </main>
+    <script type="module" src="/src/popup/main.ts"></script>
+  </body>
+</html>

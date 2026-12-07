@@ -1,0 +1,20 @@
+{
+  "name": "smart-calendar-sync",
+  "private": true,
+  "version": "0.2.0",
+  "description": "Chrome extension that syncs SMART SchoolPack classes with Google Calendar.",
+  "type": "module",
+  "scripts": {
+    "build": "npm run typecheck && vite build && vite build --mode content",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.node.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.3.10",
+    "@types/node": "^26.6.11",
+    "jsdom": "^31.0.1",
+    "typescript": "~7.0.2",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
+  }
+}
