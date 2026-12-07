@@ -2,7 +2,7 @@
 
 Extensión de Chrome (Manifest V3) que sincroniza las clases de SchoolPack de la academia SMART con Google Calendar.
 
-> **Estado: v0.3.2, cola recuperable en validación.** Sincroniza automáticamente después de recuperar clases cuando Google y el destino están autorizados, y permite sincronizar manualmente. No realiza consultas periódicas, cancelaciones ni reconciliaciones.
+> **Estado: v0.4.0, candidata de desarrollo.** La validación automatizada local pasó; la validación manual en Chrome, SchoolPack y Google Calendar sigue pendiente y es necesaria antes del cierre/publicación definitiva. Sincroniza automáticamente después de recuperar clases cuando Google y el destino están autorizados, y permite sincronizar manualmente. No realiza consultas periódicas, cancelaciones ni reconciliaciones.
 
 ## Cómo funciona
 
@@ -53,7 +53,7 @@ Popup ◀──── resultado de sincronización ◀──── Background �
 - Solo se sobrescriben las clases tras una inicialización, consulta y validación correctas (una lista vacía válida sí cuenta). Un error de sesión, inicialización, red o XML **nunca** borra las clases anteriores.
 - El enlace «Borrar datos locales» elimina las clases, el estado de consulta, su asociación con la cuenta y los trabajos pendientes; no elimina calendarios ni eventos.
 
-### Popup (0.3.2)
+### Popup (0.4.0)
 
 Al abrir lee la caché (sin consultar), filtra las clases ya finalizadas, muestra la próxima y la fecha de la última consulta exitosa, y se actualiza con `chrome.storage.onChanged`. «SchoolPack» aparece como *Conectado* solo con una pestaña abierta y sin error en la última consulta; con SchoolPack cerrado o sesión expirada muestra las últimas clases conocidas con el aviso de que pueden estar desactualizadas.
 
@@ -166,7 +166,7 @@ npm run build
 
 ### Comprobar que funciona
 
-- Abre el popup y entra en **Configuración → Diagnóstico**: el indicador debe mostrar *«comunicación con el background activa (PING/PONG)»* y el pie de página, la versión `v0.3.2`.
+- Abre el popup y entra en **Configuración → Diagnóstico**: el indicador debe mostrar *«comunicación con el background activa (PING/PONG)»* y el pie de página, la versión `v0.4.0`.
 - Entra en `https://schoolpack.smart.edu.co/idiomas/` y abre las DevTools: la consola debe mostrar `[Smart Calendar Sync] Content script loaded on SchoolPack.`
 
 ### Validar con una sesión real de SMART

@@ -1,7 +1,19 @@
 # Changelog
 
-## En desarrollo
+## 0.4.0 — candidata de desarrollo
 
-- Se incorporó una cola persistente compartida para sincronizaciones manuales y automáticas, con recuperación mediante Chrome Alarms y reintentos limitados.
-- Los trabajos se aíslan por vinculación y se vuelven a validar antes de escribir en Google Calendar.
-- El rediseño del popup y la validación con cuentas reales siguen pendientes. La versión permanece en 0.3.2.
+### Disponible
+
+- Recuperación automática de clases y preparación controlada del calendario de SchoolPack, con procesamiento XML y persistencia local verificada.
+- OAuth 2.0 mediante Chrome Identity, vinculación explícita de estudiante y cuenta Google, y sincronización manual y automática.
+- Creación idempotente de eventos, verificación de procedencia, restauración protegida de eventos cancelados y migración legacy con confirmación.
+- Cola persistente con recuperación mediante Chrome Alarms, consolidación de solicitudes, reintentos limitados y backoff exponencial.
+- Popup con vistas principal, configuración y diagnóstico, estados reactivos y exportación de diagnóstico sanitizada.
+- Typecheck, suite automatizada y build local completados correctamente; ver resultados de esta fase en el informe de validación.
+
+### Pendiente / limitaciones
+
+- Validación manual en Chrome con sesiones reales de SchoolPack y Google Calendar antes de cerrar o publicar la versión.
+- Confirmar contra el DOM y el comportamiento actuales de SchoolPack la señal de carga y el cierre del modal Horario.
+- Cancelaciones, reprogramaciones, reconciliación completa de calendarios y consultas periódicas a SchoolPack no están implementadas.
+- La extensión no se ha publicado en Chrome Web Store.
