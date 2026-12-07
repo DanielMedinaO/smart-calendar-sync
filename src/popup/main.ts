@@ -159,10 +159,12 @@ function renderCalendar(status: CalendarStatus): void {
       : 'Todavía no se ha sincronizado el calendario.');
   ui.calendarSyncStatus.dataset.state = status.error ? 'error' : status.syncing ? 'warning' :
     recent && recent.failed > 0 ? 'warning' : last ? 'ok' : 'warning';
-  const recentError = recent?.errors.find((error) => !/autorización de Google expiró/i.test(error));
-  if (recent && recent.failed > 0) ui.calendarSyncStatus.textContent += ` ${recent.failed} clases fallaron. ${recentError ?? ''}`;
-  if (recent?.nextClass === 'created') ui.calendarSyncStatus.textContent += ' La próxima clase fue creada.';
-  if (recent?.nextClass === 'alreadyExists') ui.calendarSyncStatus.textContent += ' La próxima clase ya existía.';
+  if (!status.error && !status.syncing) {
+    const recentError = recent?.errors.find((error) => !/autorización de Google expiró/i.test(error));
+    if (recent && recent.failed > 0) ui.calendarSyncStatus.textContent += ` ${recent.failed} clases fallaron. ${recentError ?? ''}`;
+    if (recent?.nextClass === 'created') ui.calendarSyncStatus.textContent += ' La próxima clase fue creada.';
+    if (recent?.nextClass === 'alreadyExists') ui.calendarSyncStatus.textContent += ' La próxima clase ya existía.';
+  }
 }
 
 async function refreshCalendarStatus(): Promise<void> {

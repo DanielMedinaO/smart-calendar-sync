@@ -87,6 +87,37 @@ describe('manual Calendar synchronization in the popup', () => {
     expect(send.mock.calls.filter(([message]) => message.type === 'SYNC_GOOGLE_CALENDAR')).toHaveLength(3);
   });
 
+  it('does not attach the previous successful result to a newer error', async () => {
+    document.body.innerHTML = /<body>([\s\S]*)<\/body>/.exec(indexHtml)?.[1] ?? '';
+    const previous = {
+      created: 1, alreadyExists: 0, failed: 0, skipped: 0, syncedAt: '2026-12-07T12:00:00Z',
+      calendarId: 'calendar', nextClass: 'created', errors: [],
+    };
+    const send = vi.fn(async (message: { type: string }): Promise<unknown> => {
+      if (message.type === 'PING') return { type: 'PONG', timestamp: 1 };
+      if (message.type === 'GET_CACHED_SMART_CLASSES') return {
+        data: null, smartTabOpen: false,
+        fetchState: { schemaVersion: 1, status: 'idle', startedAt: null, tabId: null, lastError: null },
+      };
+      if (message.type === 'GET_GOOGLE_AUTH_STATUS') return { connectionRequested: true, status: 'CONNECTED', message: null };
+      if (message.type === 'GET_GOOGLE_CALENDAR_STATUS') return {
+        linked: true, calendar: { id: 'calendar', summary: 'SMART' }, lastResult: previous,
+        lastSuccessfulResult: previous, syncing: false, error: 'Las clases cambiaron durante la comprobación de la cuenta.',
+      };
+      throw new Error('Unexpected message');
+    });
+    vi.stubGlobal('chrome', {
+      runtime: { id: 'ext', getManifest: () => ({ version: '0.3.2' }), sendMessage: send, onMessage: { addListener: vi.fn() } },
+      storage: { onChanged: { addListener: vi.fn() } }, tabs: { create: vi.fn() },
+    });
+    vi.useFakeTimers({ toFake: ['setInterval'] });
+    vi.resetModules();
+    await import('../src/popup/main');
+    await vi.waitFor(() => expect(document.getElementById('calendar-sync-status')?.textContent)
+      .toBe('Las clases cambiaron durante la comprobación de la cuenta.'));
+    expect(document.getElementById('last-sync')?.textContent).toContain('Última sincronización exitosa:');
+  });
+
   it('clears a previous warning and shows progress while controls are disabled', async () => {
     document.body.innerHTML = /<body>([\s\S]*)<\/body>/.exec(indexHtml)?.[1] ?? '';
     let listener: (message: unknown, sender: { id: string }) => void = () => {};

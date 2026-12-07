@@ -11,6 +11,7 @@ import { mapCalendarEvent } from '../src/utils/calendar-event.mapper';
 import { createBackgroundHandler } from '../src/background/handlers';
 import { createFakeArea } from './fixtures/fake-storage';
 import { toSmartClass } from '../src/models/storage.model';
+import type { StoredSmartData } from '../src/models/storage.model';
 
 const now = '2026-12-07T12:00:00.000Z';
 const item: SmartClass = {
@@ -221,6 +222,24 @@ describe('Google Calendar sync', () => {
       expect(env.identity.getAuthToken.mock.calls.every(([details]) => details.interactive === false)).toBe(true);
       expect(env.area.data['autoSyncResult:student-a']).toMatchObject({ result: { ok: true, result: { created: 1 } } });
       expect((await env.storage.getData())?.classes).toHaveLength(1);
+    });
+
+    it('synchronizes when storage returns the same class fields in a different order', async () => {
+      const env = await prepare();
+      const set = env.area.set;
+      env.area.set = async (values) => {
+        await set(values);
+        if ('smartClasses' in values) {
+          const stored = env.area.data.smartClasses as StoredSmartData;
+          env.area.data.smartClasses = {
+            ...stored,
+            classes: stored.classes.map((entry) => Object.fromEntries(Object.entries(entry).reverse())),
+          };
+        }
+      };
+      expect(await env.report()).toEqual({ ok: true });
+      expect(env.writes()).toHaveLength(1);
+      expect(env.area.data['autoSyncResult:student-a']).toMatchObject({ result: { ok: true } });
     });
 
     it('also syncs a manual class refresh without triggering another refresh', async () => {

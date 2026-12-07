@@ -109,7 +109,7 @@ export class StorageService {
     return this.#serial(async () => {
       const current = await this.getData();
       if (current?.fetchedAt !== fetchedAt ||
-          JSON.stringify(current.classes) !== JSON.stringify(classes.map(toStoredClass))) {
+          canonical(current.classes) !== canonical(classes.map(toStoredClass))) {
         throw new Error('Las clases cambiaron durante la comprobación de la cuenta.');
       }
       await this.#area.set({ [CLASS_OWNER_KEY]: { sub, fetchedAt } });

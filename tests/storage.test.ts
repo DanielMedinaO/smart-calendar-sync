@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SmartClassesFailure, SmartClassesSuccess } from '../src/models/messages';
 import type { SmartClass } from '../src/models/smart-class.model';
+import type { StoredSmartData } from '../src/models/storage.model';
 import { createFakeArea } from './fixtures/fake-storage';
 import {
   FETCH_LEASE_MS,
@@ -99,6 +100,22 @@ describe('StorageService', () => {
 });
 
 describe('save verification', () => {
+  it('associates the owner when stored class keys are reordered but rejects changed classes', async () => {
+    const area = createFakeArea();
+    const storage = new StorageService(area);
+    const result = success([CLASS]);
+    await storage.saveSuccess(result);
+    const stored = area.data.smartClasses as StoredSmartData;
+    area.data.smartClasses = {
+      ...stored,
+      classes: stored.classes.map((item) => Object.fromEntries(Object.entries(item).reverse())),
+    };
+    await expect(storage.saveClassOwner('student-a', result.fetchedAt, result.classes)).resolves.toBeUndefined();
+    expect(await storage.classesBelongTo('student-a', result.fetchedAt)).toBe(true);
+    await expect(storage.saveClassOwner('student-a', result.fetchedAt, [{ ...CLASS, campus: 'OTRA' }]))
+      .rejects.toThrow('Las clases cambiaron');
+  });
+
   it('accepts the same data read back with another key order', async () => {
     const area = createFakeArea();
     const set = area.set;
