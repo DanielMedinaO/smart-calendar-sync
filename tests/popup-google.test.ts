@@ -56,7 +56,7 @@ describe('Google authorization in the popup', () => {
     expect(document.getElementById('google-status-text')?.textContent).toBe('Conectado');
     expect(document.getElementById('disconnect-google')?.hidden).toBe(false);
     respond(state);
-    await vi.waitFor(() => expect(button.hidden).toBe(true));
+    await vi.waitFor(() => expect((document.getElementById('disconnect-google') as HTMLButtonElement).disabled).toBe(false));
     (document.getElementById('disconnect-google') as HTMLButtonElement).click();
     await vi.waitFor(() => expect(document.getElementById('google-status-text')?.textContent).toBe('Desconectado'));
   });

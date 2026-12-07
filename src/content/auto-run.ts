@@ -2,6 +2,7 @@ import type { SmartClassesResponse } from '../models/messages';
 import { SCHEDULE_BUTTON_SELECTOR } from '../services/schoolpack-initializer.service';
 import { SMART_ORIGIN } from '../services/smart-constants';
 import { WaitAbortedError, WaitTimeoutError, waitFor } from '../utils/dom.utils';
+import { logger } from '../utils/logger';
 
 /** How long the page may take to show the Horario button before giving up silently. */
 export const BUTTON_WAIT_TIMEOUT_MS = 30_000;
@@ -64,7 +65,8 @@ export function createAutoRun(deps: AutoRunDeps): () => Promise<AutoRunOutcome> 
     try {
       await deps.report(response);
     } catch {
-      // The background may be restarting; the next fetch will report again.
+      logger.error('persistencia=false codigo=AUTO_REPORT_FAILED');
+      return 'failed';
     }
     return response.success ? 'completed' : 'failed';
   }

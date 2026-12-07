@@ -363,4 +363,188 @@ describe('Google Calendar manual sync', () => {
     await handler({ type: 'GET_SMART_CLASSES' }, popup);
     expect(await storage.classesBelongTo('student-b', now)).toBe(false);
   });
+
+  it('refreshes automatically after manual and automatic retrieval, including unbound and stale data', async () => {
+    vi.setSystemTime(new Date(now));
+    const { auth, storage, build, fetchMock } = setup();
+    let activeClass = item;
+    const sendMessage = vi.fn(async () => ({ success: true, classes: [activeClass], fetchedAt: now, skippedCount: 0 }));
+    const phases: string[] = [];
+    const makeHandler = () => createBackgroundHandler({
+      storage, googleAuth: auth, calendarSync: build(),
+      tabs: { query: async () => [{ id: 1, url: 'https://schoolpack.smart.edu.co/idiomas/home' }], sendMessage },
+      extensionId: 'ext', extensionBaseUrl: 'chrome-extension://ext/', syncProgress: (phase) => phases.push(phase),
+    });
+    const popup = { id: 'ext', url: 'chrome-extension://ext/index.html' };
+    const tab = { id: 'ext', frameId: 0, tab: { id: 1, url: 'https://schoolpack.smart.edu.co/idiomas/home' } };
+    const sync = { type: 'SYNC_GOOGLE_CALENDAR', confirmCreation: true, confirmStudent: true };
+    let handler = makeHandler();
+    const runSync = async () => {
+      expect(await handler({ ...sync, confirmStudent: false }, popup)).toMatchObject({ ok: false, code: 'CONFIRM_STUDENT' });
+      return handler(sync, popup);
+    };
+    await handler({ type: 'GET_SMART_CLASSES' }, popup);
+    expect(await storage.classesBelongTo('student-a', now)).toBe(false);
+    await auth.connect();
+    expect(await runSync()).toMatchObject({ ok: true, result: { created: 1 } });
+    expect(await storage.classesBelongTo('student-a', now)).toBe(true);
+
+    await handler({ type: 'GET_SMART_CLASSES' }, popup);
+    expect(await storage.classesBelongTo('student-a', now)).toBe(true);
+    expect(await runSync()).toMatchObject({ ok: true });
+
+    await handler({ type: 'SMART_FETCH_STARTED' }, tab);
+    await handler({ type: 'SMART_FETCH_COMPLETED', result: { success: true, classes: [item], fetchedAt: now, skippedCount: 0 } }, tab);
+    expect(await storage.classesBelongTo('student-a', now)).toBe(false);
+    handler = makeHandler();
+    expect(await runSync()).toMatchObject({ ok: true });
+
+    await storage.saveSuccess({ success: true, classes: [item], fetchedAt: '2026-12-07T11:00:00Z', skippedCount: 0 });
+    activeClass = { ...item, classNumber: '22' };
+    expect(await runSync()).toMatchObject({ ok: true });
+    expect((await storage.getData())?.classes[0]?.classNumber).toBe('22');
+    expect(phases).toEqual(expect.arrayContaining([
+      'Verificando cuenta de Google...', 'Actualizando clases de SchoolPack...', 'Validando clases...',
+      'Preparando calendario...', 'Sincronizando eventos...', 'Sincronización completada.',
+    ]));
+    expect(sendMessage).toHaveBeenCalledTimes(6);
+    expect(JSON.stringify(sendMessage.mock.calls)).not.toContain('test-token');
+    expect(fetchMock.mock.calls.filter(([url, init]) => String(url).includes('/events') && init?.method === 'POST')).toHaveLength(4);
+  });
+
+  it('re-fetches for a changed Google account and current student, and never writes when identity changes during retrieval', async () => {
+    vi.setSystemTime(new Date(now));
+    const { auth, storage, build, setSub, fetchMock } = setup();
+    await auth.connect();
+    await storage.saveSuccess({ success: true, classes: [item], fetchedAt: now, skippedCount: 0 });
+    await bindClasses(storage);
+    let changeDuringFetch = false;
+    const currentStudentClass = { ...item, classNumber: '33' };
+    const handler = createBackgroundHandler({
+      storage, googleAuth: auth, calendarSync: build(),
+      tabs: {
+        query: async () => [{ id: 1, url: 'https://schoolpack.smart.edu.co/idiomas/home' }],
+        sendMessage: async () => {
+          if (changeDuringFetch) setSub('student-c');
+          return { success: true, classes: [currentStudentClass], fetchedAt: now, skippedCount: 0 };
+        },
+      }, extensionId: 'ext', extensionBaseUrl: 'chrome-extension://ext/',
+    });
+    const popup = { id: 'ext', url: 'chrome-extension://ext/index.html' };
+    const sync = { type: 'SYNC_GOOGLE_CALENDAR', confirmCreation: true, confirmStudent: true };
+    setSub('student-b');
+    expect(await handler({ ...sync, confirmStudent: false }, popup)).toMatchObject({ code: 'CONFIRM_STUDENT' });
+    expect(await handler(sync, popup)).toMatchObject({ ok: true });
+    expect(await storage.classesBelongTo('student-b', now)).toBe(true);
+    expect((await storage.getData())?.classes[0]?.classNumber).toBe('33');
+    const writes = fetchMock.mock.calls.filter(([url, init]) => String(url).includes('/calendar/v3/') && init?.method === 'POST').length;
+    changeDuringFetch = true;
+    expect(await handler({ ...sync, confirmStudent: false }, popup)).toMatchObject({ code: 'CONFIRM_STUDENT' });
+    expect(await handler(sync, popup)).toMatchObject({ ok: false, code: 'ACCOUNT_CHANGED' });
+    expect(fetchMock.mock.calls.filter(([url, init]) => String(url).includes('/calendar/v3/') && init?.method === 'POST')).toHaveLength(writes);
+    expect(await storage.classesBelongTo('student-c', now)).toBe(false);
+  });
+
+  it('does not use old classes after retrieval or persistence fails', async () => {
+    vi.setSystemTime(new Date(now));
+    const { auth, area, storage, build, fetchMock } = setup();
+    await auth.connect();
+    await storage.saveSuccess({ success: true, classes: [item], fetchedAt: now, skippedCount: 0 });
+    await bindClasses(storage);
+    let noTab = true;
+    let expired = true;
+    const handler = createBackgroundHandler({
+      storage, googleAuth: auth, calendarSync: build(),
+      tabs: {
+        query: async () => noTab ? [] : [{ id: 1, url: 'https://schoolpack.smart.edu.co/idiomas/home' }],
+        sendMessage: async () => expired
+          ? { success: false, errorCode: 'SESSION_EXPIRED', errorMessage: 'Inicia sesión nuevamente en SchoolPack.', fetchedAt: now }
+          : { success: true, classes: [item], fetchedAt: now, skippedCount: 0 },
+      }, extensionId: 'ext', extensionBaseUrl: 'chrome-extension://ext/',
+    });
+    const popup = { id: 'ext', url: 'chrome-extension://ext/index.html' };
+    const sync = { type: 'SYNC_GOOGLE_CALENDAR', confirmCreation: true, confirmStudent: true };
+    const runSync = async () => {
+      expect(await handler({ ...sync, confirmStudent: false }, popup)).toMatchObject({ code: 'CONFIRM_STUDENT' });
+      return handler(sync, popup);
+    };
+    expect(await runSync()).toMatchObject({ ok: false, code: 'NO_SMART_TAB', message: expect.stringContaining('inicia sesión') });
+    noTab = false;
+    expect(await runSync()).toMatchObject({ ok: false, code: 'SESSION_EXPIRED', message: expect.stringContaining('Inicia sesión') });
+    expired = false;
+    const set = area.set;
+    area.set = async (values) => {
+      if ('smartClasses' in values) {
+        await set({ ...values, smartClasses: { corrupt: true } });
+      } else await set(values);
+    };
+    expect(await runSync()).toMatchObject({ ok: false, code: 'PERSISTENCE_ERROR' });
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/calendar/v3/'))).toBe(false);
+  });
+
+  it('surfaces a failed UserInfo association even when classes were saved', async () => {
+    vi.setSystemTime(new Date(now));
+    const { auth, storage, fetchMock } = setup();
+    await auth.connect();
+    fetchMock.mockImplementation(async () => json({}));
+    const handler = createBackgroundHandler({
+      storage, googleAuth: auth,
+      tabs: { query: async () => [{ id: 1, url: 'https://schoolpack.smart.edu.co/idiomas/home' }],
+        sendMessage: async () => ({ success: true, classes: [item], fetchedAt: now, skippedCount: 0 }) },
+      extensionId: 'ext', extensionBaseUrl: 'chrome-extension://ext/',
+    });
+    expect(await handler({ type: 'GET_SMART_CLASSES' }, { id: 'ext', url: 'chrome-extension://ext/index.html' }))
+      .toMatchObject({ success: false, errorCode: 'GOOGLE_IDENTITY_UNAVAILABLE' });
+    expect((await storage.getData())?.classes).toHaveLength(1);
+    expect(await storage.hasClassOwner()).toBe(false);
+  });
+
+  it('requires a new confirmation when Google changes between the prompt and the retry', async () => {
+    vi.setSystemTime(new Date(now));
+    const { auth, storage, build, setSub, fetchMock } = setup();
+    await auth.connect();
+    const sendMessage = vi.fn(async () => ({ success: true, classes: [item], fetchedAt: now, skippedCount: 0 }));
+    const handler = createBackgroundHandler({
+      storage, googleAuth: auth, calendarSync: build(),
+      tabs: { query: async () => [{ id: 1, url: 'https://schoolpack.smart.edu.co/idiomas/home' }], sendMessage },
+      extensionId: 'ext', extensionBaseUrl: 'chrome-extension://ext/',
+    });
+    const popup = { id: 'ext', url: 'chrome-extension://ext/index.html' };
+    const sync = { type: 'SYNC_GOOGLE_CALENDAR', confirmCreation: true, confirmStudent: false };
+    expect(await handler(sync, popup)).toMatchObject({ ok: false, code: 'CONFIRM_STUDENT' });
+    setSub('student-b');
+    expect(await handler({ ...sync, confirmStudent: true }, popup)).toMatchObject({ ok: false, code: 'CONFIRM_STUDENT' });
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/calendar/v3/'))).toBe(false);
+  });
+
+  it('shares an in-flight manual query with synchronization and prevents an automatic one', async () => {
+    vi.setSystemTime(new Date(now));
+    const { auth, storage, build } = setup();
+    await auth.connect();
+    let finish: (value: unknown) => void = () => {};
+    let started: () => void = () => {};
+    const queryStarted = new Promise<void>((resolve) => { started = resolve; });
+    const sendMessage = vi.fn(() => {
+      started();
+      return new Promise<unknown>((resolve) => { finish = resolve; });
+    });
+    const handler = createBackgroundHandler({
+      storage, googleAuth: auth, calendarSync: build(),
+      tabs: { query: async () => [{ id: 1, url: 'https://schoolpack.smart.edu.co/idiomas/home' }], sendMessage },
+      extensionId: 'ext', extensionBaseUrl: 'chrome-extension://ext/',
+    });
+    const popup = { id: 'ext', url: 'chrome-extension://ext/index.html' };
+    const tab = { id: 'ext', frameId: 0, tab: { id: 1, url: 'https://schoolpack.smart.edu.co/idiomas/home' } };
+    expect(await handler({ type: 'SYNC_GOOGLE_CALENDAR', confirmCreation: true, confirmStudent: false }, popup))
+      .toMatchObject({ code: 'CONFIRM_STUDENT' });
+    const manual = handler({ type: 'GET_SMART_CLASSES' }, popup);
+    await queryStarted;
+    const sync = handler({ type: 'SYNC_GOOGLE_CALENDAR', confirmCreation: true, confirmStudent: true }, popup);
+    expect(await handler({ type: 'SMART_FETCH_STARTED' }, tab)).toEqual({ granted: false });
+    finish({ success: true, classes: [item], fetchedAt: now, skippedCount: 0 });
+    expect(await manual).toMatchObject({ success: true });
+    expect(await sync).toMatchObject({ ok: true });
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+  });
 });

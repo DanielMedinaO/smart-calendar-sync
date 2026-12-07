@@ -99,8 +99,15 @@ describe('automatic fetch', () => {
         throw new Error('worker restarting');
       }),
     });
+
     expect(await createAutoRun(d)()).toBe('failed');
     expect(d.report).toHaveBeenCalledWith(failure);
+  });
+
+  it('does not report success when the background cannot persist the result', async () => {
+    document.body.innerHTML = BUTTON;
+    const d = deps({ report: async () => { throw new Error('storage failed'); } });
+    expect(await createAutoRun(d)()).toBe('failed');
   });
 });
 

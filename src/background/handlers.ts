@@ -27,6 +27,7 @@ export interface BackgroundDeps {
   googleAuth: GoogleAuthService;
   calendarSync?: GoogleCalendarSyncService;
   tabs: TabsApi;
+  syncProgress?: (phase: string) => void;
   extensionId: string;
   /** `chrome.runtime.getURL('')`: prefix of every page of this extension. */
   extensionBaseUrl: string;
@@ -71,43 +72,64 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
       ? sender.tab.id
       : null;
 
-  async function persist(response: SmartClassesResponse): Promise<void> {
+  async function persist(response: SmartClassesResponse, owner?: string): Promise<SmartClassesResponse> {
     try {
-      if (response.success) await storage.saveSuccess(response);
+      if (response.success) await storage.saveSuccess(response, undefined, owner);
       else if (UNSTORED_FAILURES.has(response.errorCode)) await storage.endFetch();
       else await storage.saveFailure(response);
+      logger.info(`persistencia=true clases=${response.success ? response.classes.length : 0}`);
+      return response;
     } catch {
-      // Storage problems must not hide a result that was retrieved correctly.
+      logger.error('persistencia=false codigo=PERSISTENCE_ERROR');
+      try { await storage.endFetch(); } catch { logger.error('codigo=FETCH_LEASE_RELEASE_FAILED'); }
+      return { success: false, errorCode: 'PERSISTENCE_ERROR',
+        errorMessage: 'No se pudieron guardar y verificar las clases. Vuelve a intentarlo.', fetchedAt: new Date().toISOString() };
     }
   }
 
   function runManualFetch(): Promise<SmartClassesResponse> {
-    manualFetch ??= (async () => {
+    manualFetch ??= (async (): Promise<SmartClassesResponse> => {
       try {
-        await storage.beginFetch({ force: true });
+        while (!await storage.beginFetch()) {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
       } catch {
-        // Continue: the query itself does not depend on the marker.
+        logger.error('codigo=FETCH_LEASE_FAILED');
+        return { success: false, errorCode: 'PERSISTENCE_ERROR',
+          errorMessage: 'No se pudo iniciar la consulta de SchoolPack.', fetchedAt: new Date().toISOString() };
       }
       let owner: string | undefined;
+      let identityError = false;
       try {
         const state = await deps.googleAuth.getConnectionStatus();
         if (state.status === 'CONNECTED') owner = (await deps.googleAuth.getIdentityContext()).sub;
+        else if (state.connectionRequested) identityError = true;
       } catch {
+        identityError = true;
         logger.warn('No se pudo asociar la consulta de SchoolPack con una cuenta de Google.');
       }
       const response = await requestSmartClassesFromTabs(tabs);
-      await persist(response);
       if (response.success && owner) {
         try {
           const current = await deps.googleAuth.getIdentityContext();
-          if (current.sub === owner && (await storage.getData())?.fetchedAt === response.fetchedAt) {
-            await storage.saveClassOwner(owner, response.fetchedAt, response.classes);
+          if (current.sub !== owner) {
+            owner = undefined;
+            identityError = true;
           }
         } catch {
+          owner = undefined;
+          identityError = true;
           logger.warn('No se pudo verificar la cuenta de Google tras la consulta de SchoolPack.');
         }
       }
-      return response;
+      const saved = await persist(response, owner);
+      if (saved.success && identityError) {
+        logger.error('codigo=GOOGLE_IDENTITY_UNAVAILABLE');
+        return { success: false, errorCode: 'GOOGLE_IDENTITY_UNAVAILABLE',
+          errorMessage: 'Las clases se guardaron, pero no se pudo verificar la cuenta de Google. Comprueba la conexión y vuelve a intentarlo.',
+          fetchedAt: saved.fetchedAt };
+      }
+      return saved;
     })().finally(() => {
       manualFetch = undefined;
     });
@@ -126,14 +148,16 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
   }
 
   async function startAutomatic(tabId: number): Promise<SmartFetchStartedResponse> {
+    if (deps.calendarSync?.syncing) return { granted: false };
     return { granted: await storage.beginFetch({ tabId }) };
   }
 
   /** Results are accepted only from the tab that holds the fetch lease. */
-  async function finishAutomatic(tabId: number, response: SmartClassesResponse): Promise<void> {
+  async function finishAutomatic(tabId: number, response: SmartClassesResponse): Promise<boolean> {
     const state = await storage.getFetchState();
-    if (state.status !== 'in_progress' || state.tabId !== tabId) return;
-    await persist(response);
+    if (state.status !== 'in_progress' || state.tabId !== tabId) return false;
+    const saved = await persist(response);
+    return saved.success === response.success && (saved.success || saved.errorCode !== 'PERSISTENCE_ERROR');
   }
 
   return (message: unknown, sender: MessageSenderInfo): Promise<unknown> | undefined => {
@@ -149,7 +173,9 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
       return fromPopup(sender) ? deps.googleAuth.getConnectionStatus() : undefined;
     }
     if (isSyncGoogleCalendarMessage(message)) {
-      return fromPopup(sender) && deps.calendarSync ? deps.calendarSync.sync(message.confirmCreation, message.confirmStudent) : undefined;
+      return fromPopup(sender) && deps.calendarSync
+        ? deps.calendarSync.sync(message.confirmCreation, message.confirmStudent, runManualFetch, deps.syncProgress)
+        : undefined;
     }
     if (isGetGoogleCalendarStatusMessage(message) || isGetLastSyncResultMessage(message)) {
       return fromPopup(sender) && deps.calendarSync
@@ -159,20 +185,26 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
     }
 
     if (isGetSmartClassesMessage(message)) {
-      return fromExtensionPage(sender) ? runManualFetch() : undefined;
+      if (!fromExtensionPage(sender)) return undefined;
+      if (deps.calendarSync?.syncing) return Promise.resolve({
+        success: false, errorCode: 'UNKNOWN', errorMessage: 'Espera a que termine la sincronización.', fetchedAt: new Date().toISOString(),
+      });
+      return runManualFetch();
     }
     if (isGetCachedSmartClassesMessage(message)) {
       return fromExtensionPage(sender) ? readCache() : undefined;
     }
     if (isClearSmartDataMessage(message)) {
-      return fromExtensionPage(sender) ? storage.clear().then(() => ({ ok: true })) : undefined;
+      if (!fromExtensionPage(sender)) return undefined;
+      if (deps.calendarSync?.syncing || manualFetch) return Promise.resolve({ ok: false });
+      return storage.clear().then(() => ({ ok: true }));
     }
 
     const tabId = smartTabId(sender);
     if (tabId === null) return undefined;
     if (isSmartFetchStartedMessage(message)) return startAutomatic(tabId);
     if (isSmartFetchCompletedMessage(message) || isSmartFetchFailedMessage(message)) {
-      return finishAutomatic(tabId, message.result).then(() => ({ ok: true }));
+      return finishAutomatic(tabId, message.result).then((ok) => ({ ok }));
     }
     return undefined;
   };

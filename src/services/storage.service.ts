@@ -103,6 +103,17 @@ export class StorageService {
       'sub' in value && value.sub === sub && 'fetchedAt' in value && value.fetchedAt === fetchedAt;
   }
 
+  async hasClassOwner(): Promise<boolean> {
+    const value = (await this.#area.get(CLASS_OWNER_KEY))[CLASS_OWNER_KEY];
+    return typeof value === 'object' && value !== null &&
+      'sub' in value && typeof value.sub === 'string' &&
+      'fetchedAt' in value && typeof value.fetchedAt === 'string';
+  }
+
+  clearClassOwner(): Promise<void> {
+    return this.#serial(() => this.#area.remove(CLASS_OWNER_KEY));
+  }
+
   async getFetchState(): Promise<StoredFetchState> {
     const stored = await this.#area.get(STORAGE_KEY_FETCH_STATE);
     const value = stored[STORAGE_KEY_FETCH_STATE];
@@ -110,16 +121,14 @@ export class StorageService {
   }
 
   /**
-   * Claims the right to run a fetch. `force` is for user-requested refreshes, which are
-   * allowed to proceed (they share the page's single-flight run anyway).
+   * Claims the right to run a fetch, including manual requests.
    */
-  beginFetch(options: { tabId?: number; force?: boolean } = {}): Promise<boolean> {
+  beginFetch(options: { tabId?: number } = {}): Promise<boolean> {
     return this.#serial(async () => {
       const state = await this.getFetchState();
       const nowDate = this.#now();
       const busy = isFetchInProgress(state, nowDate.getTime());
-      const sameTab = options.tabId !== undefined && state.tabId === options.tabId;
-      if (busy && !options.force && !sameTab) return false;
+      if (busy) return false;
 
       await this.#writeState({
         ...state,
@@ -132,7 +141,7 @@ export class StorageService {
   }
 
   /** Replaces the stored classes. Called only after a validated, successful query. */
-  saveSuccess(result: SmartClassesSuccess, range?: StoredQueryRange): Promise<void> {
+  saveSuccess(result: SmartClassesSuccess, range?: StoredQueryRange, owner?: string): Promise<void> {
     return this.#serial(async () => {
       const queryRange = range ?? getCurrentMonthRange(new Date(result.fetchedAt));
       const data: StoredSmartData = {
@@ -143,7 +152,15 @@ export class StorageService {
         lastSuccessfulFetch: result.fetchedAt,
       };
       await this.#area.remove(CLASS_OWNER_KEY);
-      await this.#area.set({ [STORAGE_KEY_CLASSES]: data });
+      await this.#area.set({
+        [STORAGE_KEY_CLASSES]: data,
+        ...(owner ? { [CLASS_OWNER_KEY]: { sub: owner, fetchedAt: result.fetchedAt } } : {}),
+      });
+      const saved = await this.getData();
+      if (JSON.stringify(saved) !== JSON.stringify(data) ||
+          (owner !== undefined && !await this.classesBelongTo(owner, result.fetchedAt))) {
+        throw new Error('No se pudieron verificar las clases almacenadas.');
+      }
       await this.#writeState({ ...IDLE_FETCH_STATE });
     });
   }

@@ -1,4 +1,4 @@
-const PREFIX = '[Smart Calendar Sync]';
+const PREFIX = '[SmartSync]';
 
 /** Minimal logger. Callers must never pass tokens or personal data. */
 export const logger = {

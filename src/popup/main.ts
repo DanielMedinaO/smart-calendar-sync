@@ -72,6 +72,27 @@ let loading = false;
 let googleRevision = 0;
 let googleStorageRevision = 0;
 let calendarLoading = false;
+let googleLoading = false;
+let clearing = false;
+
+function updateButtons(): void {
+  const busy = loading || calendarLoading || googleLoading || clearing;
+  ui.refresh.disabled = busy || (cache ? describeCachedState(cache, Date.now()).inProgress : false);
+  ui.syncCalendar.disabled = busy;
+  ui.connectGoogle.disabled = busy;
+  ui.disconnectGoogle.disabled = busy;
+  ui.clearData.disabled = busy;
+  ui.openCalendar.disabled = busy;
+  ui.openPortal.disabled = busy;
+}
+
+function clearPreviousErrors(): void {
+  manualFailure = undefined;
+  setNotice(null, false);
+  ui.googleNotice.hidden = true;
+  ui.googleNotice.textContent = '';
+  ui.calendarSyncStatus.textContent = '';
+}
 
 function renderGoogle(state: GoogleAuthState): void {
   const labels: Record<GoogleAuthState['status'], string> = {
@@ -91,27 +112,27 @@ function renderGoogle(state: GoogleAuthState): void {
   ui.googleNotice.hidden = state.message === null;
   ui.googleNotice.textContent = state.message ?? '';
   ui.connectGoogle.hidden = connected;
-  ui.connectGoogle.disabled = connecting;
   ui.connectGoogle.setAttribute('aria-busy', String(connecting));
   ui.connectGoogleLabel.textContent = connecting ? 'Conectando…' : 'Conectar con Google';
   ui.disconnectGoogle.hidden = !state.connectionRequested && state.status !== 'ERROR';
-  ui.disconnectGoogle.disabled = false;
   ui.calendarControls.hidden = !connected;
   if (!connected) {
     ui.calendarName.hidden = true;
     ui.calendarName.textContent = '';
     ui.calendarSyncStatus.textContent = '';
   }
+  updateButtons();
 }
 
 function renderCalendar(status: CalendarStatus): void {
   ui.calendarName.hidden = status.calendar === null;
   ui.calendarName.textContent = status.calendar?.summary ?? '';
-  ui.syncCalendar.disabled = status.syncing || calendarLoading;
+  ui.syncCalendar.disabled = status.syncing || calendarLoading || loading || googleLoading;
   ui.syncCalendar.setAttribute('aria-busy', String(status.syncing || calendarLoading));
   const last = status.lastSuccessfulResult;
   const recent = status.lastResult;
-  ui.calendarSyncStatus.textContent = status.error ?? (status.syncing || calendarLoading
+  if (calendarLoading) return;
+  ui.calendarSyncStatus.textContent = status.error ?? (status.syncing
     ? 'Sincronizando…'
     : last ? `Última sincronización exitosa: ${formatDateTime(last.syncedAt)}. Clases sincronizadas: ${last.created + last.alreadyExists}.`
       : 'Aún no hay una sincronización exitosa.');
@@ -126,17 +147,18 @@ async function refreshCalendarStatus(): Promise<void> {
     const status = await requestCalendarStatus(chrome.runtime);
     if (revision === googleRevision) renderCalendar(status);
   } catch {
-    if (revision === googleRevision) ui.calendarSyncStatus.textContent = 'No se pudo consultar el estado de sincronización.';
+    if (revision === googleRevision && !calendarLoading) ui.calendarSyncStatus.textContent = 'No se pudo consultar el estado de sincronización.';
   }
 }
 
 async function syncCalendar(): Promise<void> {
-  if (calendarLoading) return;
+  if (calendarLoading || loading || googleLoading || clearing) return;
   const revision = googleRevision;
   calendarLoading = true;
-  ui.syncCalendar.disabled = true;
+  clearPreviousErrors();
+  updateButtons();
   ui.syncCalendar.setAttribute('aria-busy', 'true');
-  ui.calendarSyncStatus.textContent = 'Sincronizando…';
+  ui.calendarSyncStatus.textContent = 'Verificando cuenta de Google...';
   try {
     let response = await requestCalendarSync(chrome.runtime, false, false);
     if (revision !== googleRevision) return;
@@ -156,7 +178,7 @@ async function syncCalendar(): Promise<void> {
       const { result } = response;
       const next = result.nextClass === 'created' ? 'La próxima clase fue creada.' :
         result.nextClass === 'alreadyExists' ? 'La próxima clase ya existía.' : 'No se pudo sincronizar la próxima clase.';
-      ui.calendarSyncStatus.textContent = `${result.created} creadas, ${result.alreadyExists} existentes, ${result.failed} fallidas, ${result.skipped} omitidas. ${next} ${result.errors[0] ?? ''}`;
+      ui.calendarSyncStatus.textContent = `Sincronización completada. ${result.created} creadas, ${result.alreadyExists} existentes, ${result.failed} fallidas, ${result.skipped} omitidas. ${next} ${result.errors[0] ?? ''}`;
       const status = await requestCalendarStatus(chrome.runtime);
       ui.calendarName.hidden = status.calendar === null;
       ui.calendarName.textContent = status.calendar?.summary ?? '';
@@ -168,7 +190,7 @@ async function syncCalendar(): Promise<void> {
     ui.calendarSyncStatus.textContent = 'No fue posible comunicarse con el servicio de sincronización.';
   } finally {
     calendarLoading = false;
-    ui.syncCalendar.disabled = false;
+    updateButtons();
     ui.syncCalendar.setAttribute('aria-busy', 'false');
   }
 }
@@ -176,6 +198,12 @@ async function syncCalendar(): Promise<void> {
 async function updateGoogle(
   type: typeof MESSAGE_CONNECT_GOOGLE | typeof MESSAGE_DISCONNECT_GOOGLE | typeof MESSAGE_GET_GOOGLE_AUTH_STATUS,
 ): Promise<void> {
+  if (type !== MESSAGE_GET_GOOGLE_AUTH_STATUS) {
+    if (loading || calendarLoading || googleLoading || clearing) return;
+    clearPreviousErrors();
+    googleLoading = true;
+    updateButtons();
+  }
   const revision = ++googleRevision;
   const storageRevision = googleStorageRevision;
   if (type === MESSAGE_CONNECT_GOOGLE) {
@@ -197,6 +225,11 @@ async function updateGoogle(
         status: 'ERROR',
         message: 'No fue posible comprobar la conexión con Google. Vuelve a intentarlo.',
       });
+    }
+  } finally {
+    if (type !== MESSAGE_GET_GOOGLE_AUTH_STATUS) {
+      googleLoading = false;
+      updateButtons();
     }
   }
 }
@@ -286,12 +319,12 @@ async function refreshCache(): Promise<void> {
 }
 
 function setRefreshEnabled(enabled: boolean): void {
-  ui.refresh.disabled = !enabled;
+  ui.refresh.disabled = !enabled || loading || calendarLoading || googleLoading || clearing;
 }
 
 function setLoading(value: boolean): void {
   loading = value;
-  ui.refresh.disabled = value;
+  updateButtons();
   ui.refresh.setAttribute('aria-busy', String(value));
   ui.refreshLabel.textContent = value ? 'Consultando…' : 'Actualizar clases';
   if (value) {
@@ -302,8 +335,8 @@ function setLoading(value: boolean): void {
 }
 
 async function loadClasses(): Promise<void> {
-  if (loading) return;
-  manualFailure = undefined;
+  if (loading || calendarLoading || googleLoading || clearing) return;
+  clearPreviousErrors();
   setLoading(true);
   try {
     const response = await requestSmartClasses(chrome.runtime);
@@ -323,7 +356,17 @@ async function loadClasses(): Promise<void> {
 
 // Progress reported by the SchoolPack content script while a query is running.
 chrome.runtime.onMessage.addListener((message: unknown, sender) => {
-  if (sender.id !== chrome.runtime.id || !isSmartStatusMessage(message)) return;
+  if (sender.id !== chrome.runtime.id) return;
+  if (calendarLoading && sender.tab === undefined && typeof message === 'object' && message !== null &&
+      'type' in message && message.type === 'CALENDAR_SYNC_PROGRESS' && 'phase' in message &&
+      typeof message.phase === 'string' && [
+        'Verificando cuenta de Google...', 'Actualizando clases de SchoolPack...', 'Validando clases...',
+        'Preparando calendario...', 'Sincronizando eventos...', 'Sincronización completada.',
+      ].includes(message.phase)) {
+    ui.calendarSyncStatus.textContent = message.phase;
+    return;
+  }
+  if (!isSmartStatusMessage(message)) return;
   if (!loading || !isSmartTabUrl(sender.tab?.url)) return;
 
   if (message.status === 'INITIALIZING_SCHEDULE') {
@@ -341,7 +384,21 @@ ui.disconnectGoogle.addEventListener('click', () => void updateGoogle(MESSAGE_DI
 ui.syncCalendar.addEventListener('click', () => void syncCalendar());
 ui.openCalendar.addEventListener('click', () => { void chrome.tabs.create({ url: 'https://calendar.google.com/calendar/' }); });
 ui.clearData.addEventListener('click', () => {
-  void clearSmartData(chrome.runtime).then(refreshCache);
+  if (loading || calendarLoading || googleLoading || clearing) return;
+  clearing = true;
+  clearPreviousErrors();
+  updateButtons();
+  void (async () => {
+    try {
+      await clearSmartData(chrome.runtime);
+      await refreshCache();
+    } catch {
+      setNotice('No fue posible borrar los datos locales.', false);
+    } finally {
+      clearing = false;
+      updateButtons();
+    }
+  })();
 });
 
 // Automatic fetches finish while the popup is open: follow the stored data.

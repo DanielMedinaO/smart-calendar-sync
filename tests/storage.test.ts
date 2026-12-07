@@ -98,7 +98,7 @@ describe('StorageService', () => {
 });
 
 describe('fetch lease (concurrent queries)', () => {
-  it('grants only one tab at a time and lets the same tab continue', async () => {
+  it('grants only one fetch at a time, including on the same tab', async () => {
     const storage = new StorageService(createFakeArea());
     const results = await Promise.all([
       storage.beginFetch({ tabId: 1 }),
@@ -106,7 +106,7 @@ describe('fetch lease (concurrent queries)', () => {
       storage.beginFetch({ tabId: 3 }),
     ]);
     expect(results).toEqual([true, false, false]);
-    expect(await storage.beginFetch({ tabId: 1 })).toBe(true);
+    expect(await storage.beginFetch({ tabId: 1 })).toBe(false);
   });
 
   it('frees the lease after a result and when it expires', async () => {
@@ -122,10 +122,10 @@ describe('fetch lease (concurrent queries)', () => {
     expect(await storage.beginFetch({ tabId: 3 })).toBe(true);
   });
 
-  it('lets a manual refresh proceed during an automatic fetch', async () => {
+  it('prevents a manual refresh from replacing an automatic lease', async () => {
     const storage = new StorageService(createFakeArea());
     await storage.beginFetch({ tabId: 1 });
-    expect(await storage.beginFetch({ force: true })).toBe(true);
+    expect(await storage.beginFetch()).toBe(false);
   });
 
   it('treats a stale in-progress mark as not in progress', () => {

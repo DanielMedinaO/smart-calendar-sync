@@ -97,7 +97,7 @@ export async function requestSmartClassesFromTabs(
   }
 
   if (candidates.length === 0) {
-    return failure('NO_SMART_TAB', 'No hay ninguna pestaña de SchoolPack abierta.', now);
+    return failure('NO_SMART_TAB', 'Abre SchoolPack e inicia sesión antes de sincronizar.', now);
   }
 
   for (const tabId of candidates) {

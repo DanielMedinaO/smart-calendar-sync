@@ -18,6 +18,9 @@ const handle = createBackgroundHandler({
   storage,
   googleAuth,
   calendarSync,
+  syncProgress: (phase) => {
+    void chrome.runtime.sendMessage({ type: 'CALENDAR_SYNC_PROGRESS', phase }).catch(() => undefined);
+  },
   tabs: {
     query: (queryInfo) => chrome.tabs.query(queryInfo),
     sendMessage: (tabId, message, options) => chrome.tabs.sendMessage(tabId, message, options),

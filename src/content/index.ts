@@ -33,11 +33,14 @@ async function requestStart(): Promise<boolean> {
 }
 
 async function reportResult(response: SmartClassesResponse): Promise<void> {
-  await chrome.runtime.sendMessage(
+  const result: unknown = await chrome.runtime.sendMessage(
     response.success
       ? { type: MESSAGE_SMART_FETCH_COMPLETED, result: response }
       : { type: MESSAGE_SMART_FETCH_FAILED, result: response },
   );
+  if (typeof result !== 'object' || result === null || !('ok' in result) || result.ok !== true) {
+    throw new Error('No se pudo guardar el resultado de SchoolPack.');
+  }
 }
 
 // Only the main frame answers; the query runs here so the page's own session is used.

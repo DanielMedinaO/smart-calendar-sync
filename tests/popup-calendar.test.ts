@@ -46,4 +46,46 @@ describe('manual Calendar synchronization in the popup', () => {
     expect(window.confirm).toHaveBeenCalledTimes(2);
     expect(send.mock.calls.filter(([message]) => message.type === 'SYNC_GOOGLE_CALENDAR')).toHaveLength(3);
   });
+
+  it('clears a previous warning and shows progress while controls are disabled', async () => {
+    document.body.innerHTML = /<body>([\s\S]*)<\/body>/.exec(indexHtml)?.[1] ?? '';
+    let listener: (message: unknown, sender: { id: string }) => void = () => {};
+    let finish: (value: unknown) => void = () => {};
+    let calls = 0;
+    const send = vi.fn(async (message: { type: string }): Promise<unknown> => {
+      if (message.type === 'PING') return { type: 'PONG', timestamp: 1 };
+      if (message.type === 'GET_CACHED_SMART_CLASSES') return {
+        data: null, smartTabOpen: false,
+        fetchState: { schemaVersion: 1, status: 'idle', startedAt: null, tabId: null, lastError: null },
+      };
+      if (message.type === 'GET_GOOGLE_AUTH_STATUS') return { connectionRequested: true, status: 'CONNECTED', message: null };
+      if (message.type === 'GET_GOOGLE_CALENDAR_STATUS') return { calendar: null, lastResult: null, lastSuccessfulResult: null, syncing: false, error: null };
+      if (message.type === 'SYNC_GOOGLE_CALENDAR') {
+        if (++calls === 1) return { ok: false, code: 'OLD_ERROR', message: 'Advertencia anterior' };
+        return new Promise((resolve) => { finish = resolve; });
+      }
+      throw new Error('Unexpected message');
+    });
+    vi.stubGlobal('chrome', {
+      runtime: { id: 'ext', getManifest: () => ({ version: '0.3.1' }), sendMessage: send,
+        onMessage: { addListener: (value: typeof listener) => { listener = value; } } },
+      storage: { onChanged: { addListener: vi.fn() } }, tabs: { create: vi.fn() },
+    });
+    vi.useFakeTimers({ toFake: ['setInterval'] });
+    vi.resetModules();
+    await import('../src/popup/main');
+    await vi.waitFor(() => expect(document.getElementById('google-status-text')?.textContent).toBe('Conectado'));
+    const button = document.getElementById('sync-calendar') as HTMLButtonElement;
+    button.click();
+    await vi.waitFor(() => expect(document.getElementById('calendar-sync-status')?.textContent).toBe('Advertencia anterior'));
+    button.click();
+    expect(document.getElementById('calendar-sync-status')?.textContent).toBe('Verificando cuenta de Google...');
+    expect(button.disabled).toBe(true);
+    expect((document.getElementById('refresh-button') as HTMLButtonElement).disabled).toBe(true);
+    listener({ type: 'CALENDAR_SYNC_PROGRESS', phase: 'Validando clases...' }, { id: 'ext' });
+    expect(document.getElementById('calendar-sync-status')?.textContent).toBe('Validando clases...');
+    finish({ ok: false, code: 'NO_SMART_TAB', message: 'Abre SchoolPack' });
+    await vi.waitFor(() => expect(button.disabled).toBe(false));
+    expect(document.getElementById('calendar-sync-status')?.textContent).toBe('Abre SchoolPack');
+  });
 });

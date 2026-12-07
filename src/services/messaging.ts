@@ -24,8 +24,8 @@ export interface MessageSender {
 }
 
 const DEFAULT_TIMEOUT_MS = 3000;
-/** Includes the per-tab wait plus identity verification before and after the query. */
-const SMART_CLASSES_TIMEOUT_MS = 90_000;
+/** Includes waiting for an existing fetch lease, the tab query and identity verification. */
+const SMART_CLASSES_TIMEOUT_MS = 150_000;
 
 /** Sends PING to the background service worker and resolves with its PONG. */
 export async function sendPing(
@@ -85,7 +85,10 @@ export async function requestCachedSmartClasses(
 
 /** Asks the background to delete every locally stored class. */
 export async function clearSmartData(runtime: MessageSender): Promise<void> {
-  await runtime.sendMessage({ type: MESSAGE_CLEAR_SMART_DATA });
+  const response = await runtime.sendMessage({ type: MESSAGE_CLEAR_SMART_DATA });
+  if (typeof response !== 'object' || response === null || !('ok' in response) || response.ok !== true) {
+    throw new Error('No se pudieron borrar los datos locales.');
+  }
 }
 
 export async function requestGoogleAuth(
