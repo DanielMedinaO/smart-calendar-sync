@@ -1,7 +1,9 @@
 import {
   MESSAGE_FETCH_SMART_CLASSES,
+  MESSAGE_GET_STUDENT_IDENTITY,
   isSmartClassesResponse,
   type FetchSmartClassesMessage,
+  type GetStudentIdentityMessage,
   type SmartClassesResponse,
 } from '../models/messages';
 import type { SmartErrorCode } from '../models/smart-errors';
@@ -27,7 +29,7 @@ export interface TabsApi {
   query(queryInfo: { url: string[] }): Promise<TabLike[]>;
   sendMessage(
     tabId: number,
-    message: FetchSmartClassesMessage,
+    message: FetchSmartClassesMessage | GetStudentIdentityMessage,
     options: { frameId: number },
   ): Promise<unknown>;
 }
@@ -83,21 +85,28 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
  * Asks the content script of the best SchoolPack tab for the classes. The first tab that
  * answers decides the result. Never rejects.
  */
-export async function requestSmartClassesFromTabs(
+export interface SchoolPackFetchResult {
+  response: SmartClassesResponse;
+  studentDocument: string | null;
+  tabId: number | null;
+}
+
+export async function requestSmartClassesWithContext(
   tabs: TabsApi,
   now: () => Date = () => new Date(),
-): Promise<SmartClassesResponse> {
+): Promise<SchoolPackFetchResult> {
+  const failed = (response: SmartClassesResponse): SchoolPackFetchResult => ({ response, studentDocument: null, tabId: null });
   let candidates: number[];
   let tabList: TabLike[];
   try {
     tabList = await tabs.query({ url: [SMART_URL_PATTERN] });
     candidates = prioritizeSmartTabs(tabList);
   } catch {
-    return failure('UNKNOWN', 'No fue posible buscar las pestañas de SchoolPack.', now);
+    return failed(failure('UNKNOWN', 'No fue posible buscar las pestañas de SchoolPack.', now));
   }
 
   if (candidates.length === 0) {
-    return failure('NO_SMART_TAB', 'Abre SchoolPack e inicia sesión antes de sincronizar.', now);
+    return failed(failure('NO_SMART_TAB', 'Abre SchoolPack e inicia sesión antes de sincronizar.', now));
   }
 
   for (const tabId of candidates) {
@@ -107,7 +116,13 @@ export async function requestSmartClassesFromTabs(
         tabs.sendMessage(tabId, { type: MESSAGE_FETCH_SMART_CLASSES }, { frameId: 0 }),
         TAB_RESPONSE_TIMEOUT_MS,
       );
-      if (isSmartClassesResponse(response)) return response;
+      if (typeof response === 'object' && response !== null && 'response' in response &&
+          isSmartClassesResponse(response.response) && 'studentDocument' in response &&
+          (response.studentDocument === null ||
+            (typeof response.studentDocument === 'string' && /^[A-Z0-9]{3,40}$/.test(response.studentDocument)))) {
+        return { response: response.response, studentDocument: response.studentDocument, tabId };
+      }
+      if (isSmartClassesResponse(response)) return { response, studentDocument: null, tabId };
     } catch {
       // No receiver (script missing or orphaned after an update): try the next tab.
     }
@@ -115,16 +130,29 @@ export async function requestSmartClassesFromTabs(
 
   // No content script runs outside /idiomas/: the user must open the SchoolPack main page.
   if (!hasContentScriptPage(tabList)) {
-    return failure(
+    return failed(failure(
       'SMART_PAGE_REQUIRED',
       'Abre la página principal de SchoolPack (donde aparece el botón Horario) y vuelve a intentarlo.',
       now,
-    );
+    ));
   }
 
-  return failure(
+  return failed(failure(
     'CONTENT_SCRIPT_UNAVAILABLE',
     'La pestaña de SchoolPack no responde. Recárgala (F5) y vuelve a intentarlo.',
     now,
+  ));
+}
+
+export async function requestSmartClassesFromTabs(tabs: TabsApi, now?: () => Date): Promise<SmartClassesResponse> {
+  return (await requestSmartClassesWithContext(tabs, now)).response;
+}
+
+export async function requestStudentDocument(tabs: TabsApi, tabId: number): Promise<string | null> {
+  const value = await withTimeout(
+    tabs.sendMessage(tabId, { type: MESSAGE_GET_STUDENT_IDENTITY }, { frameId: 0 }), TAB_RESPONSE_TIMEOUT_MS,
   );
+  if (typeof value !== 'object' || value === null || !('studentDocument' in value) ||
+      typeof value.studentDocument !== 'string' || !/^[A-Z0-9]{3,40}$/.test(value.studentDocument)) return null;
+  return value.studentDocument;
 }

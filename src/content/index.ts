@@ -4,6 +4,7 @@ import {
   MESSAGE_SMART_FETCH_STARTED,
   MESSAGE_SMART_STATUS,
   isFetchSmartClassesMessage,
+  isGetStudentIdentityMessage,
   isSmartFetchStartedResponse,
   type SmartClassesResponse,
   type SmartFetchStartedMessage,
@@ -15,6 +16,7 @@ import { fetchSmartClassesResponse } from '../services/smart.service';
 import { logger } from '../utils/logger';
 import { createAutoRun } from './auto-run';
 import { createFetchHandler } from './fetch-handler';
+import { readStudentDocument } from './student-identity';
 
 function notifyProgress(status: ScheduleProgressStatus): void {
   const message: SmartStatusMessage = { type: MESSAGE_SMART_STATUS, status };
@@ -32,11 +34,11 @@ async function requestStart(): Promise<boolean> {
   }
 }
 
-async function reportResult(response: SmartClassesResponse): Promise<void> {
+async function reportResult(response: SmartClassesResponse, studentDocument: string | null): Promise<void> {
   const result: unknown = await chrome.runtime.sendMessage(
     response.success
-      ? { type: MESSAGE_SMART_FETCH_COMPLETED, result: response }
-      : { type: MESSAGE_SMART_FETCH_FAILED, result: response },
+      ? { type: MESSAGE_SMART_FETCH_COMPLETED, result: response, studentDocument }
+      : { type: MESSAGE_SMART_FETCH_FAILED, result: response, studentDocument },
   );
   if (typeof result !== 'object' || result === null || !('ok' in result) || result.ok !== true) {
     throw new Error('No se pudo guardar el resultado de SchoolPack.');
@@ -57,22 +59,41 @@ if (window.top === window) {
     onCloseFailed: () => logger.warn('The SchoolPack schedule could not be closed automatically.'),
   });
 
+  async function fetchWithIdentity(): Promise<{ response: SmartClassesResponse; studentDocument: string | null }> {
+    const before = readStudentDocument(document);
+    const response = await handleFetch();
+    const after = readStudentDocument(document);
+    return { response, studentDocument: before !== null && before === after ? before : null };
+  }
+
+  let autoStudentDocument: string | null = null;
   // Automatic fetch once per page load; the popup does not need to be open.
   void createAutoRun({
     document,
     location: window.location,
-    runFetch: handleFetch,
+    runFetch: async () => {
+      const result = await fetchWithIdentity();
+      autoStudentDocument = result.studentDocument;
+      return result.response;
+    },
     requestStart,
-    report: reportResult,
+    report: async (response) => {
+      try { await reportResult(response, autoStudentDocument); }
+      finally { autoStudentDocument = null; }
+    },
     signal: abort.signal,
   })().catch(() => logger.warn('Automatic SMART fetch failed unexpectedly.'));
 
   chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
     // Accept only requests relayed by this extension's background (no tab, same id).
     if (sender.id !== chrome.runtime.id || sender.tab !== undefined) return false;
+    if (isGetStudentIdentityMessage(message)) {
+      sendResponse({ studentDocument: readStudentDocument(document) });
+      return false;
+    }
     if (!isFetchSmartClassesMessage(message)) return false;
 
-    void handleFetch().then(sendResponse);
+    void fetchWithIdentity().then(sendResponse);
     // Asynchronous response: keep the message channel open.
     return true;
   });

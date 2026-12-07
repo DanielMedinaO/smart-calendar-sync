@@ -21,6 +21,7 @@ import {
   requestCalendarSync,
   requestSmartClasses,
   sendPing,
+  unlinkAccounts,
 } from '../services/messaging';
 import { SMART_PORTAL_URL } from '../services/smart-constants';
 import { isSmartTabUrl } from '../services/smart-tabs.service';
@@ -62,6 +63,11 @@ const ui = {
   calendarSyncStatus: byId('calendar-sync-status'),
   syncCalendar: byId<HTMLButtonElement>('sync-calendar'),
   openCalendar: byId<HTMLButtonElement>('open-calendar'),
+  unlinkAccounts: byId<HTMLButtonElement>('unlink-accounts'),
+  confirmation: byId('sync-confirmation'),
+  confirmationText: byId('sync-confirmation-text'),
+  confirmSync: byId<HTMLButtonElement>('confirm-sync'),
+  cancelSync: byId<HTMLButtonElement>('cancel-sync'),
 };
 
 /** Last read of the stored data; the popup keeps no classes of its own. */
@@ -74,6 +80,7 @@ let googleStorageRevision = 0;
 let calendarLoading = false;
 let googleLoading = false;
 let clearing = false;
+let confirmation: 'destination' | 'creation' | null = null;
 
 function updateButtons(): void {
   const busy = loading || calendarLoading || googleLoading || clearing;
@@ -84,6 +91,9 @@ function updateButtons(): void {
   ui.clearData.disabled = busy;
   ui.openCalendar.disabled = busy;
   ui.openPortal.disabled = busy;
+  ui.unlinkAccounts.disabled = busy;
+  ui.confirmSync.disabled = busy;
+  ui.cancelSync.disabled = busy;
 }
 
 function clearPreviousErrors(): void {
@@ -151,29 +161,28 @@ async function refreshCalendarStatus(): Promise<void> {
   }
 }
 
-async function syncCalendar(): Promise<void> {
+async function syncCalendar(confirmCreation = false, confirmDestination = false): Promise<void> {
   if (calendarLoading || loading || googleLoading || clearing) return;
   const revision = googleRevision;
   calendarLoading = true;
+  confirmation = null;
+  ui.confirmation.hidden = true;
   clearPreviousErrors();
   updateButtons();
   ui.syncCalendar.setAttribute('aria-busy', 'true');
   ui.calendarSyncStatus.textContent = 'Verificando cuenta de Google...';
   try {
-    let response = await requestCalendarSync(chrome.runtime, false, false);
+    const response = await requestCalendarSync(chrome.runtime, confirmCreation, confirmDestination);
     if (revision !== googleRevision) return;
-    if (!response.ok && response.code === 'CONFIRM_STUDENT' &&
-        window.confirm('Verifica que la sesión de SchoolPack pertenece al estudiante de la cuenta de Google conectada. La extensión no puede comprobarlo automáticamente. ¿Continuar?')) {
-      response = await requestCalendarSync(chrome.runtime, false, true);
-      if (revision !== googleRevision) return;
-    }
-    if (!response.ok && response.code === 'CONFIRM_CREATION' &&
-        window.confirm('Se creará un calendario secundario. Si ya existía uno cuyo identificador se perdió, podría duplicarse. ¿Continuar?')) {
-      response = await requestCalendarSync(chrome.runtime, true, true);
-      if (revision !== googleRevision) return;
-    }
     if (!response.ok) {
       ui.calendarSyncStatus.textContent = response.message;
+      if (response.code === 'CONFIRM_DESTINATION' || response.code === 'CONFIRM_CREATION') {
+        confirmation = response.code === 'CONFIRM_DESTINATION' ? 'destination' : 'creation';
+        ui.confirmationText.textContent = confirmation === 'destination'
+          ? 'Autoriza enviar las clases de la sesión actual de SchoolPack a la cuenta de Google conectada. Puedes elegir cualquier cuenta de destino.'
+          : 'Se creará un calendario secundario. Si ya existía uno cuyo identificador se perdió, podría duplicarse.';
+        ui.confirmation.hidden = false;
+      }
     } else {
       const { result } = response;
       const next = result.nextClass === 'created' ? 'La próxima clase fue creada.' :
@@ -382,6 +391,33 @@ ui.refresh.addEventListener('click', () => void loadClasses());
 ui.connectGoogle.addEventListener('click', () => void updateGoogle(MESSAGE_CONNECT_GOOGLE));
 ui.disconnectGoogle.addEventListener('click', () => void updateGoogle(MESSAGE_DISCONNECT_GOOGLE));
 ui.syncCalendar.addEventListener('click', () => void syncCalendar());
+ui.confirmSync.addEventListener('click', () => {
+  if (confirmation) void syncCalendar(confirmation === 'creation', confirmation === 'destination');
+});
+ui.cancelSync.addEventListener('click', () => {
+  confirmation = null;
+  ui.confirmation.hidden = true;
+  ui.calendarSyncStatus.textContent = 'Sincronización cancelada.';
+});
+ui.unlinkAccounts.addEventListener('click', () => {
+  if (loading || calendarLoading || googleLoading || clearing) return;
+  clearing = true;
+  confirmation = null;
+  ui.confirmation.hidden = true;
+  clearPreviousErrors();
+  updateButtons();
+  void (async () => {
+    try {
+      await unlinkAccounts(chrome.runtime);
+      ui.calendarSyncStatus.textContent = 'Destino desvinculado. Los eventos existentes no se eliminan.';
+    } catch {
+      ui.calendarSyncStatus.textContent = 'No se pudo desvincular el destino.';
+    } finally {
+      clearing = false;
+      updateButtons();
+    }
+  })();
+});
 ui.openCalendar.addEventListener('click', () => { void chrome.tabs.create({ url: 'https://calendar.google.com/calendar/' }); });
 ui.clearData.addEventListener('click', () => {
   if (loading || calendarLoading || googleLoading || clearing) return;

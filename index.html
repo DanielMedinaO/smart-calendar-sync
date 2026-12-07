@@ -49,8 +49,14 @@
         <div id="calendar-controls" hidden>
           <p class="notice" id="calendar-name" hidden></p>
           <p class="notice" id="calendar-sync-status" role="status"></p>
+          <div class="card" id="sync-confirmation" role="group" aria-labelledby="sync-confirmation-text" hidden>
+            <p class="notice" id="sync-confirmation-text"></p>
+            <button class="button button--secondary" id="confirm-sync" type="button">Confirmar</button>
+            <button class="button button--secondary" id="cancel-sync" type="button">Cancelar</button>
+          </div>
           <button class="button button--secondary" id="sync-calendar" type="button">Sincronizar con Google Calendar</button>
           <button class="button button--secondary" id="open-calendar" type="button">Abrir Google Calendar</button>
+          <button class="link-button" id="unlink-accounts" type="button">Desvincular destino</button>
         </div>
         <p class="notice" id="smart-notice" role="status" hidden></p>
         <button class="button button--secondary" id="open-schoolpack" type="button" hidden>

@@ -2,7 +2,7 @@
 
 Extensión de Chrome (Manifest V3) que sincroniza manualmente las clases de SchoolPack de la academia SMART con Google Calendar.
 
-> **Estado: fase 3.5 (v0.3.1).** La extensión recupera y guarda las clases de SchoolPack y permite sincronizarlas manualmente en un calendario secundario. No realiza sincronizaciones periódicas, cancelaciones ni reconciliaciones.
+> **Estado: fase 3.5 (v0.3.2).** La extensión recupera y guarda las clases de SchoolPack y permite sincronizarlas manualmente en un calendario secundario. No realiza sincronizaciones periódicas, cancelaciones ni reconciliaciones.
 
 ## Cómo funciona
 
@@ -47,11 +47,12 @@ Popup ◀──── SMART_STATUS (progreso: INITIALIZING_SCHEDULE / SCHEDULE_R
 - `smartClasses`: `{ schemaVersion, classes, fetchedAt, queryRange, lastSuccessfulFetch }`. Las clases se guardan sin el texto `notes` ni la respuesta XML.
 - `smartFetchState`: consulta en curso, pestaña propietaria y último error.
 - `googleAuth`: intención de conexión y estado/mensaje de autorización, sin tokens. El estado conectado se vuelve a comprobar mediante Chrome Identity al iniciar el service worker.
-- `smartClassesOwner`: asociación entre una consulta manual verificada y el `sub` de Google; no identifica al estudiante. Las consultas automáticas se guardan sin esta asociación y la sincronización realiza una nueva consulta verificada.
+- `smartClassesOwner`: asociación entre una consulta manual verificada y el `sub` de Google; no identifica al estudiante. Las consultas automáticas se guardan sin esta asociación y verifican si debe invalidarse la autorización; la sincronización realiza una nueva consulta verificada.
+- `schoolpackHmacKey` y `authorizedSyncDestination`: clave aleatoria de la instalación y autorización local del destino, que contiene el `sub` y una huella HMAC-SHA256 del identificador del estudiante. El documento no se guarda en texto plano ni se envía a Google.
 - Solo se sobrescriben las clases tras una inicialización, consulta y validación correctas (una lista vacía válida sí cuenta). Un error de sesión, inicialización, red o XML **nunca** borra las clases anteriores.
 - El enlace «Borrar datos locales» elimina las clases, el estado de consulta y su asociación con la cuenta; no elimina calendarios ni eventos.
 
-### Popup (0.3.1)
+### Popup (0.3.2)
 
 Al abrir lee la caché (sin consultar), filtra las clases ya finalizadas, muestra la próxima y la fecha de la última consulta exitosa, y se actualiza con `chrome.storage.onChanged`. «SchoolPack» aparece como *Conectado* solo con una pestaña abierta y sin error en la última consulta; con SchoolPack cerrado o sesión expirada muestra las últimas clases conocidas con el aviso de que pueden estar desactualizadas.
 
@@ -60,13 +61,13 @@ Google Calendar muestra su propio estado y errores, independientes de SchoolPack
 ### Sincronización manual con Google Calendar
 
 1. Conecta Google y abre SchoolPack con el estudiante correcto. Pulsa **Sincronizar con Google Calendar**; no es necesario pulsar **Actualizar clases** previamente.
-2. Confirma que la sesión de SchoolPack corresponde al estudiante de la cuenta de Google. La extensión no puede comprobar esa correspondencia por sí sola. En la primera sincronización también debes confirmar la creación del calendario secundario.
+2. La primera vez, autoriza en el popup enviar las clases de la sesión de SchoolPack a la cuenta de Google conectada. La autorización no afirma que las cuentas pertenezcan a la misma persona. También debes confirmar la creación del calendario secundario.
 3. La extensión consulta automáticamente la sesión activa de SchoolPack, verifica la cuenta de Google antes y después, guarda y verifica las clases y comprueba que no tengan más de 15 minutos antes de escribir.
 4. Se muestran las clases creadas, existentes, fallidas y omitidas, y el resultado de la próxima clase. El resultado se guarda por cuenta; una sincronización parcial no reemplaza la fecha de la última sincronización totalmente exitosa.
 
 El calendario se llama **SMART – English Classes**, con zona `America/Bogota`. Cada evento usa un SHA-256 de nivel, número, inicio, fin y sede como ID y propiedades privadas para reconocer eventos gestionados por la extensión. Una respuesta 409 se verifica antes de contar el evento como existente. No se actualizan ni borran eventos. El service worker es el único que accede a Google Calendar; las operaciones y creaciones concurrentes comparten una ejecución.
 
-Los metadatos de Calendar se separan usando el `sub` obtenido de Google UserInfo con el mismo token de Calendar. No se solicita correo ni perfil. Si Chrome no informa ambos scopes concedidos, o UserInfo no devuelve un `sub` válido, se bloquea la sincronización. Una consulta de SchoolPack realizada sin identidad verificada no se transfiere automáticamente a otra cuenta. El `sub` identifica la cuenta de Google, pero **no identifica al estudiante de SchoolPack**; por seguridad se consulta nuevamente la sesión activa y se solicita confirmación en cada sincronización, incluso con caché reciente. El usuario debe verificar la sesión y no cambiar de estudiante durante la operación.
+Los metadatos de Calendar se separan usando el `sub` obtenido de Google UserInfo con el mismo token de Calendar. No se solicita correo ni perfil. Si Chrome no informa ambos scopes concedidos, o UserInfo no devuelve un `sub` válido, se bloquea la sincronización. Una consulta anterior no se transfiere automáticamente a otra cuenta. El campo «Documento» de la sesión de SchoolPack se lee en memoria antes y después de la consulta; su HMAC se compara antes de escribir. Si falta o cambia el estudiante o la cuenta de Google, se invalida el contexto y se requiere una nueva autorización de destino. La opción **Desvincular destino** elimina esa autorización, no los eventos. La estabilidad del campo entre distintos estudiantes aún debe validarse en SchoolPack real; si el selector deja de estar disponible se bloquea la sincronización.
 
 Al reutilizar un calendario se comprueba su ID, accesibilidad y rol `owner` en su entrada de CalendarList, sin listar otros calendarios ni ampliar scopes. Google distingue ese rol de administrador de la propiedad de los datos: si se transfiere manualmente el calendario a otra persona, esta comprobación por sí sola no demuestra quién es el propietario actual. No transfieras el calendario mientras se use con esta extensión.
 
@@ -142,7 +143,7 @@ npm run build
 
 ### Comprobar que funciona
 
-- Abre el popup: el indicador de diagnóstico debe mostrar *«comunicación con el background activa (PING/PONG)»* y el pie de página, la versión `v0.3.1`.
+- Abre el popup: el indicador de diagnóstico debe mostrar *«comunicación con el background activa (PING/PONG)»* y el pie de página, la versión `v0.3.2`.
 - Entra en `https://schoolpack.smart.edu.co/idiomas/` y abre las DevTools: la consola debe mostrar `[Smart Calendar Sync] Content script loaded on SchoolPack.`
 
 ### Validar con una sesión real de SMART
@@ -233,9 +234,9 @@ El proyecto y el Client ID pertenecen al desarrollador y solo identifican **la a
 1. Ejecuta `npm run build`, carga `dist` como extensión descomprimida en `chrome://extensions` y comprueba que su ID coincide con el Item ID del Client ID configurado en el manifest. Si no coincide, configura el Client ID correspondiente a ese ID.
 2. En Google Auth Platform, añade la cuenta como usuario de prueba si la app sigue en *Testing*. Inicia sesión en Chrome con una cuenta de Google.
 3. Abre el popup, pulsa **Conectar con Google** y concede `openid` y Calendar. La verificación de identidad real depende de que Chrome informe ambos scopes y Google UserInfo responda con `sub`; comprueba que el popup no muestra un error de identidad.
-4. Inicia sesión en SchoolPack con el estudiante correcto, pulsa **Sincronizar con Google Calendar** y confirma el estudiante y la creación del calendario.
+4. Inicia sesión en SchoolPack, pulsa **Sincronizar con Google Calendar** y autoriza el destino y la creación del calendario en el popup.
 5. Abre Google Calendar y comprueba el calendario secundario, las fechas, la zona horaria y los recordatorios. Sincroniza otra vez: las clases deben mostrarse como existentes y no duplicarse.
-6. Cierra el popup o reinicia el service worker y verifica que el resultado persiste. Prueba cambiar de cuenta: será necesaria una nueva consulta de SchoolPack y la confirmación del estudiante.
+6. Cierra el popup o reinicia el service worker y verifica que el resultado y la autorización persisten. Prueba cambiar de cuenta o estudiante: será necesaria una nueva consulta y autorización del destino.
 7. Pulsa **Desconectar Google**. Comprueba que la extensión sigue desconectada tras reiniciar y que los eventos permanecen en Google Calendar.
 
 Para sincronizar, Chrome debe informar que concedió ambos scopes y UserInfo debe devolver `sub`. Un 401 invalida el token y permite una nueva solicitud; las operaciones seguras tienen reintentos limitados. La creación del calendario no se reintenta ante errores ambiguos.

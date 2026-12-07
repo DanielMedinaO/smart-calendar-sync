@@ -18,12 +18,16 @@ export const MESSAGE_GET_GOOGLE_AUTH_STATUS = 'GET_GOOGLE_AUTH_STATUS';
 export const MESSAGE_SYNC_GOOGLE_CALENDAR = 'SYNC_GOOGLE_CALENDAR';
 export const MESSAGE_GET_GOOGLE_CALENDAR_STATUS = 'GET_GOOGLE_CALENDAR_STATUS';
 export const MESSAGE_GET_LAST_SYNC_RESULT = 'GET_LAST_SYNC_RESULT';
+export const MESSAGE_GET_STUDENT_IDENTITY = 'GET_STUDENT_IDENTITY';
+export const MESSAGE_UNLINK_ACCOUNTS = 'UNLINK_ACCOUNTS';
 
 export interface SyncGoogleCalendarMessage {
   type: typeof MESSAGE_SYNC_GOOGLE_CALENDAR;
   confirmCreation: boolean;
-  confirmStudent: boolean;
+  confirmDestination: boolean;
 }
+export interface GetStudentIdentityMessage { type: typeof MESSAGE_GET_STUDENT_IDENTITY }
+export interface UnlinkAccountsMessage { type: typeof MESSAGE_UNLINK_ACCOUNTS }
 export interface GetGoogleCalendarStatusMessage { type: typeof MESSAGE_GET_GOOGLE_CALENDAR_STATUS }
 export interface GetLastSyncResultMessage { type: typeof MESSAGE_GET_LAST_SYNC_RESULT }
 
@@ -84,12 +88,14 @@ export interface SmartFetchStartedResponse {
 export interface SmartFetchCompletedMessage {
   type: typeof MESSAGE_SMART_FETCH_COMPLETED;
   result: SmartClassesSuccess;
+  studentDocument?: string | null;
 }
 
 /** Content script -> background: the automatic fetch failed; stored classes are kept. */
 export interface SmartFetchFailedMessage {
   type: typeof MESSAGE_SMART_FETCH_FAILED;
   result: SmartClassesFailure;
+  studentDocument?: string | null;
 }
 
 /** Popup -> background: read what is stored, without starting any query. */
@@ -117,9 +123,10 @@ export type PopupToBackgroundMessage =
   | DisconnectGoogleMessage
   | GetGoogleAuthStatusMessage
   | SyncGoogleCalendarMessage
+  | UnlinkAccountsMessage
   | GetGoogleCalendarStatusMessage
   | GetLastSyncResultMessage;
-export type BackgroundToContentMessage = FetchSmartClassesMessage;
+export type BackgroundToContentMessage = FetchSmartClassesMessage | GetStudentIdentityMessage;
 export type ExtensionMessage =
   | PopupToBackgroundMessage
   | BackgroundToContentMessage
@@ -151,7 +158,13 @@ function hasType(value: unknown): value is { type: unknown } {
 export function isSyncGoogleCalendarMessage(value: unknown): value is SyncGoogleCalendarMessage {
   return hasType(value) && value.type === MESSAGE_SYNC_GOOGLE_CALENDAR &&
     'confirmCreation' in value && typeof value.confirmCreation === 'boolean' &&
-    'confirmStudent' in value && typeof value.confirmStudent === 'boolean';
+    'confirmDestination' in value && typeof value.confirmDestination === 'boolean';
+}
+export function isGetStudentIdentityMessage(value: unknown): value is GetStudentIdentityMessage {
+  return hasType(value) && value.type === MESSAGE_GET_STUDENT_IDENTITY;
+}
+export function isUnlinkAccountsMessage(value: unknown): value is UnlinkAccountsMessage {
+  return hasType(value) && value.type === MESSAGE_UNLINK_ACCOUNTS;
 }
 export function isGetGoogleCalendarStatusMessage(value: unknown): value is GetGoogleCalendarStatusMessage {
   return hasType(value) && value.type === MESSAGE_GET_GOOGLE_CALENDAR_STATUS;
@@ -263,7 +276,8 @@ export function isSmartFetchCompletedMessage(value: unknown): value is SmartFetc
     value.type === MESSAGE_SMART_FETCH_COMPLETED &&
     'result' in value &&
     isSmartClassesResponse(value.result) &&
-    value.result.success
+    value.result.success &&
+    isOptionalStudentDocument(value)
   );
 }
 
@@ -273,8 +287,14 @@ export function isSmartFetchFailedMessage(value: unknown): value is SmartFetchFa
     value.type === MESSAGE_SMART_FETCH_FAILED &&
     'result' in value &&
     isSmartClassesResponse(value.result) &&
-    !value.result.success
+    !value.result.success &&
+    isOptionalStudentDocument(value)
   );
+}
+
+function isOptionalStudentDocument(value: { type: unknown }): boolean {
+  return !('studentDocument' in value) || value.studentDocument === null ||
+    (typeof value.studentDocument === 'string' && /^[A-Z0-9]{3,40}$/.test(value.studentDocument));
 }
 
 export function isSmartFetchStartedResponse(value: unknown): value is SmartFetchStartedResponse {

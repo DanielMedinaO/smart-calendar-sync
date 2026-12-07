@@ -4,6 +4,7 @@ import {
   MESSAGE_DISCONNECT_GOOGLE,
   MESSAGE_GET_GOOGLE_AUTH_STATUS,
   MESSAGE_SYNC_GOOGLE_CALENDAR,
+  MESSAGE_UNLINK_ACCOUNTS,
   MESSAGE_GET_GOOGLE_CALENDAR_STATUS,
   MESSAGE_GET_CACHED_SMART_CLASSES,
   MESSAGE_GET_SMART_CLASSES,
@@ -106,8 +107,15 @@ export async function requestCalendarStatus(runtime: MessageSender): Promise<Cal
   return response;
 }
 
-export async function requestCalendarSync(runtime: MessageSender, confirmCreation: boolean, confirmStudent: boolean): Promise<SyncResponse> {
-  const response = await runtime.sendMessage({ type: MESSAGE_SYNC_GOOGLE_CALENDAR, confirmCreation, confirmStudent });
+export async function requestCalendarSync(runtime: MessageSender, confirmCreation: boolean, confirmDestination: boolean): Promise<SyncResponse> {
+  const response = await runtime.sendMessage({ type: MESSAGE_SYNC_GOOGLE_CALENDAR, confirmCreation, confirmDestination });
   if (!isSyncResponse(response)) throw new Error('Respuesta inválida de sincronización.');
   return response;
+}
+
+export async function unlinkAccounts(runtime: MessageSender): Promise<void> {
+  const response = await runtime.sendMessage({ type: MESSAGE_UNLINK_ACCOUNTS });
+  if (typeof response !== 'object' || response === null || !('ok' in response) || response.ok !== true) {
+    throw new Error('No se pudo desvincular el destino.');
+  }
 }
