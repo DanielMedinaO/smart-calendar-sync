@@ -20,12 +20,6 @@ export const MESSAGE_GET_GOOGLE_CALENDAR_STATUS = 'GET_GOOGLE_CALENDAR_STATUS';
 export const MESSAGE_GET_LAST_SYNC_RESULT = 'GET_LAST_SYNC_RESULT';
 export const MESSAGE_GET_STUDENT_IDENTITY = 'GET_STUDENT_IDENTITY';
 export const MESSAGE_UNLINK_ACCOUNTS = 'UNLINK_ACCOUNTS';
-export const MESSAGE_GET_AUTO_SYNC = 'GET_AUTO_SYNC';
-export const MESSAGE_SET_AUTO_SYNC = 'SET_AUTO_SYNC';
-
-export interface GetAutoSyncMessage { type: typeof MESSAGE_GET_AUTO_SYNC }
-export interface SetAutoSyncMessage { type: typeof MESSAGE_SET_AUTO_SYNC; enabled: boolean }
-
 export interface SyncGoogleCalendarMessage {
   type: typeof MESSAGE_SYNC_GOOGLE_CALENDAR;
   confirmCreation: boolean;
@@ -130,9 +124,7 @@ export type PopupToBackgroundMessage =
   | SyncGoogleCalendarMessage
   | UnlinkAccountsMessage
   | GetGoogleCalendarStatusMessage
-  | GetLastSyncResultMessage
-  | GetAutoSyncMessage
-  | SetAutoSyncMessage;
+  | GetLastSyncResultMessage;
 export type BackgroundToContentMessage = FetchSmartClassesMessage | GetStudentIdentityMessage;
 export type ExtensionMessage =
   | PopupToBackgroundMessage
@@ -166,13 +158,6 @@ export function isSyncGoogleCalendarMessage(value: unknown): value is SyncGoogle
   return hasType(value) && value.type === MESSAGE_SYNC_GOOGLE_CALENDAR &&
     'confirmCreation' in value && typeof value.confirmCreation === 'boolean' &&
     'confirmDestination' in value && typeof value.confirmDestination === 'boolean';
-}
-export function isGetAutoSyncMessage(value: unknown): value is GetAutoSyncMessage {
-  return hasType(value) && value.type === MESSAGE_GET_AUTO_SYNC;
-}
-export function isSetAutoSyncMessage(value: unknown): value is SetAutoSyncMessage {
-  return hasType(value) && value.type === MESSAGE_SET_AUTO_SYNC &&
-    'enabled' in value && typeof value.enabled === 'boolean';
 }
 export function isGetStudentIdentityMessage(value: unknown): value is GetStudentIdentityMessage {
   return hasType(value) && value.type === MESSAGE_GET_STUDENT_IDENTITY;

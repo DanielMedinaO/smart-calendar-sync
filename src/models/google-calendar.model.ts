@@ -41,6 +41,7 @@ export interface CalendarAccountState {
 }
 
 export interface CalendarStatus {
+  linked: boolean;
   calendar: CalendarResource | null;
   lastResult: SyncResult | null;
   lastSuccessfulResult: SyncResult | null;
@@ -81,7 +82,7 @@ export function isCalendarAccountState(value: unknown): value is CalendarAccount
 }
 
 export function isCalendarStatus(value: unknown): value is CalendarStatus {
-  return isRecord(value) && (value.calendar === null || isCalendarResource(value.calendar)) &&
+  return isRecord(value) && typeof value.linked === 'boolean' && (value.calendar === null || isCalendarResource(value.calendar)) &&
     (value.lastResult === null || isSyncResult(value.lastResult)) &&
     (value.lastSuccessfulResult === null || isSyncResult(value.lastSuccessfulResult)) &&
     typeof value.syncing === 'boolean' && (value.error === null || typeof value.error === 'string');

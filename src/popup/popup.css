@@ -239,6 +239,23 @@ body {
   font-size: 12px;
 }
 
+.notice[data-state='ok'] { border-color: var(--ok); color: var(--ok); }
+.notice[data-state='error'] { border-color: var(--error); color: var(--error); }
+.notice[data-state='warning'] { border-color: var(--pending); }
+
+.auto-sync-indicator {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 10px 0 0;
+  color: var(--ok);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.auto-sync-indicator .dot { background: var(--ok); }
+.last-sync { margin: 6px 0 0; color: var(--muted); font-size: 12px; }
+
 .class {
   display: grid;
   gap: 2px;

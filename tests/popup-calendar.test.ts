@@ -9,36 +9,33 @@ describe('manual Calendar synchronization in the popup', () => {
     vi.restoreAllMocks();
   });
 
-  it('lets the user explicitly enable and disable automatic synchronization', async () => {
+  it('shows automatic synchronization only for an authorized destination', async () => {
     document.body.innerHTML = /<body>([\s\S]*)<\/body>/.exec(indexHtml)?.[1] ?? '';
-    let enabled = false;
-    const send = vi.fn(async (message: { type: string; enabled?: boolean }): Promise<unknown> => {
+    let linked = true;
+    let onChanged: (changes: Record<string, unknown>, area: string) => void = () => {};
+    const send = vi.fn(async (message: { type: string }): Promise<unknown> => {
       if (message.type === 'PING') return { type: 'PONG', timestamp: 1 };
       if (message.type === 'GET_CACHED_SMART_CLASSES') return {
         data: null, smartTabOpen: false,
         fetchState: { schemaVersion: 1, status: 'idle', startedAt: null, tabId: null, lastError: null },
       };
       if (message.type === 'GET_GOOGLE_AUTH_STATUS') return { connectionRequested: true, status: 'CONNECTED', message: null };
-      if (message.type === 'GET_GOOGLE_CALENDAR_STATUS') return { calendar: null, lastResult: null, lastSuccessfulResult: null, syncing: false, error: null };
-      if (message.type === 'SET_AUTO_SYNC') enabled = message.enabled === true;
-      if (message.type === 'GET_AUTO_SYNC' || message.type === 'SET_AUTO_SYNC') return { enabled };
+      if (message.type === 'GET_GOOGLE_CALENDAR_STATUS') return { linked, calendar: { id: 'calendar', summary: 'SMART' }, lastResult: null, lastSuccessfulResult: null, syncing: false, error: null };
       throw new Error('Unexpected message');
     });
     vi.stubGlobal('chrome', {
       runtime: { id: 'ext', getManifest: () => ({ version: '0.3.2' }), sendMessage: send, onMessage: { addListener: vi.fn() } },
-      storage: { onChanged: { addListener: vi.fn() } }, tabs: { create: vi.fn() },
+      storage: { onChanged: { addListener: (listener: typeof onChanged) => { onChanged = listener; } } }, tabs: { create: vi.fn() },
     });
     vi.useFakeTimers({ toFake: ['setInterval'] });
     vi.resetModules();
     await import('../src/popup/main');
-    const toggle = document.getElementById('auto-sync-enabled') as HTMLInputElement;
-    await vi.waitFor(() => expect(toggle.disabled).toBe(false));
-    expect(toggle.checked).toBe(false);
-    toggle.click();
-    await vi.waitFor(() => expect(enabled).toBe(true));
-    await vi.waitFor(() => expect(toggle.disabled).toBe(false));
-    toggle.click();
-    await vi.waitFor(() => expect(enabled).toBe(false));
+    const indicator = document.getElementById('auto-sync-indicator')!;
+    await vi.waitFor(() => expect(indicator.hidden).toBe(false));
+    expect(document.getElementById('auto-sync-enabled')).toBeNull();
+    linked = false;
+    onChanged({ authorizedSyncDestination: {} }, 'local');
+    await vi.waitFor(() => expect(indicator.hidden).toBe(true));
     expect(send.mock.calls.some(([message]) => message.type === 'SYNC_GOOGLE_CALENDAR')).toBe(false);
   });
 
@@ -48,7 +45,7 @@ describe('manual Calendar synchronization in the popup', () => {
       created: 1, alreadyExists: 0, failed: 0, skipped: 0, syncedAt: '2026-12-07T12:00:00Z',
       calendarId: 'calendar', nextClass: 'created', errors: [],
     };
-    const status = { calendar: { id: 'calendar', summary: 'SMART – English Classes' }, lastResult: result, lastSuccessfulResult: result, syncing: false, error: null };
+    const status = { linked: true, calendar: { id: 'calendar', summary: 'SMART – English Classes' }, lastResult: result, lastSuccessfulResult: result, syncing: false, error: null };
     let linked = false;
     const send = vi.fn(async (message: { type: string; confirmDestination?: boolean; confirmCreation?: boolean }): Promise<unknown> => {
       if (message.type === 'PING') return { type: 'PONG', timestamp: 1 };
@@ -76,8 +73,12 @@ describe('manual Calendar synchronization in the popup', () => {
     vi.resetModules();
     await import('../src/popup/main');
     await vi.waitFor(() => expect(document.getElementById('calendar-name')?.textContent).toBe('SMART – English Classes'));
+    expect(document.getElementById('last-sync')?.textContent).toContain('Última sincronización exitosa:');
+    expect(document.getElementById('calendar-sync-status')?.dataset.state).toBe('ok');
+    expect(document.getElementById('sync-calendar')?.textContent).toBe('Sincronizar ahora');
     (document.getElementById('sync-calendar') as HTMLButtonElement).click();
     await vi.waitFor(() => expect(document.getElementById('sync-confirmation')?.hidden).toBe(false));
+    expect(document.getElementById('sync-confirmation-text')?.textContent).toContain('sincronizarán automáticamente');
     (document.getElementById('confirm-sync') as HTMLButtonElement).click();
     await vi.waitFor(() => expect(document.getElementById('sync-confirmation-text')?.textContent).toContain('calendario secundario'));
     (document.getElementById('confirm-sync') as HTMLButtonElement).click();
@@ -98,7 +99,7 @@ describe('manual Calendar synchronization in the popup', () => {
         fetchState: { schemaVersion: 1, status: 'idle', startedAt: null, tabId: null, lastError: null },
       };
       if (message.type === 'GET_GOOGLE_AUTH_STATUS') return { connectionRequested: true, status: 'CONNECTED', message: null };
-      if (message.type === 'GET_GOOGLE_CALENDAR_STATUS') return { calendar: null, lastResult: null, lastSuccessfulResult: null, syncing: false, error: null };
+      if (message.type === 'GET_GOOGLE_CALENDAR_STATUS') return { linked: false, calendar: null, lastResult: null, lastSuccessfulResult: null, syncing: false, error: null };
       if (message.type === 'SYNC_GOOGLE_CALENDAR') {
         if (++calls === 1) return { ok: false, code: 'OLD_ERROR', message: 'Advertencia anterior' };
         return new Promise((resolve) => { finish = resolve; });

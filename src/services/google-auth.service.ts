@@ -104,6 +104,8 @@ export class GoogleAuthService {
     return this.#serial(async () => {
       const state = await this.#read();
       if (generation !== this.#generation || !state.connectionRequested) return state;
+      if (state.calendarAuthorizationRejected) return state;
+      if (state.status === (error?.status ?? 'CONNECTED') && state.message === (error?.message ?? null)) return state;
       return this.#write({
         connectionRequested: true,
         status: error?.status ?? 'CONNECTED',
@@ -144,6 +146,9 @@ export class GoogleAuthService {
     if (!state.connectionRequested) {
       throw new GoogleAuthError('DISCONNECTED', 'Conecta tu cuenta de Google antes de continuar.');
     }
+    if (state.calendarAuthorizationRejected) {
+      throw new GoogleAuthError('AUTHORIZATION_REQUIRED', state.message ?? 'Vuelve a conectar tu cuenta de Google.');
+    }
 
     if (this.#connecting) {
       throw new GoogleAuthError('CONNECTING', 'La autorización de Google está en curso.');
@@ -160,6 +165,9 @@ export class GoogleAuthService {
     if (generation !== this.#generation || !current.connectionRequested) {
       await this.#identity.removeCachedAuthToken({ token });
       throw new GoogleAuthError('DISCONNECTED', 'La cuenta de Google está desconectada.');
+    }
+    if (current.calendarAuthorizationRejected) {
+      throw new GoogleAuthError('AUTHORIZATION_REQUIRED', current.message ?? 'Vuelve a conectar tu cuenta de Google.');
     }
     return token;
   }
@@ -179,8 +187,12 @@ export class GoogleAuthService {
         throw new GoogleAuthError('ERROR', 'No se pudo verificar la identidad de Google. Comprueba tu conexión.');
       }
       if (response.status === 401) {
-        await this.invalidateToken(token);
-        if (attempt === 0) continue;
+        if (attempt === 0) {
+          await this.invalidateToken(token);
+          continue;
+        }
+        await this.rejectCalendarAuthorization(token);
+        throw new GoogleAuthError('AUTHORIZATION_REQUIRED', 'Google requiere una nueva autorización. Vuelve a conectar tu cuenta.');
       }
       if (response.status === 429 || response.status >= 500) {
         throw new GoogleAuthError('ERROR', 'No se pudo verificar la identidad de Google temporalmente. Vuelve a intentarlo.');
@@ -213,6 +225,7 @@ export class GoogleAuthService {
     }
     const state = await this.#serial(() => this.#read());
     if (!state.connectionRequested) return state;
+    if (state.calendarAuthorizationRejected) return state;
     try {
       await this.getAccessToken();
     } catch (error) {
@@ -226,6 +239,20 @@ export class GoogleAuthService {
     const generation = this.#generation;
     await this.#identity.removeCachedAuthToken({ token });
     await this.#finish(generation, new GoogleAuthError('AUTHORIZATION_REQUIRED', 'La autorización de Google debe comprobarse de nuevo.'));
+  }
+
+  async rejectCalendarAuthorization(token: string): Promise<void> {
+    const generation = this.#generation;
+    await this.#identity.removeCachedAuthToken({ token });
+    await this.#serial(async () => {
+      const state = await this.#read();
+      if (generation !== this.#generation || !state.connectionRequested) return;
+      await this.#write({
+        connectionRequested: true, status: 'AUTHORIZATION_REQUIRED',
+        message: 'Google Calendar requiere una nueva autorización. Vuelve a conectar tu cuenta.',
+        calendarAuthorizationRejected: true,
+      });
+    });
   }
 
   disconnect(): Promise<GoogleAuthState> {

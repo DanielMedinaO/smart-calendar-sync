@@ -68,4 +68,16 @@ describe('Google authorization in the popup', () => {
     expect(document.getElementById('google-status-text')?.textContent).toBe('Autorización denegada');
     expect(document.getElementById('smart-notice')?.textContent).not.toContain('Autorización cancelada.');
   });
+
+  it('offers reconnection and unlinking without opening OAuth when authorization expires', async () => {
+    const state: GoogleAuthState = { connectionRequested: true, status: 'AUTHORIZATION_REQUIRED', message: 'Vuelve a conectar.' };
+    onChanged({ [GOOGLE_AUTH_STORAGE_KEY]: { newValue: state } }, 'local');
+    expect(document.getElementById('google-status-text')?.textContent).toBe('Autorización requerida');
+    expect(document.getElementById('connect-google-label')?.textContent).toBe('Reconectar Google');
+    expect(document.getElementById('unlink-accounts')?.hidden).toBe(false);
+    expect(send.mock.calls.map(([message]) => message.type)).not.toContain('CONNECT_GOOGLE');
+    onChanged({ [GOOGLE_AUTH_STORAGE_KEY]: { newValue: { connectionRequested: true, status: 'CONNECTED', message: null } } }, 'local');
+    expect(document.getElementById('google-notice')?.hidden).toBe(true);
+    expect(document.getElementById('google-status-text')?.textContent).toBe('Conectado');
+  });
 });

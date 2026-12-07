@@ -35,6 +35,9 @@ const handle = createBackgroundHandler({
 void googleAuth.getConnectionStatus().catch(() => {
   logger.error('Failed to restore Google authorization status.');
 });
+void storage.migrateAutoSyncPreference().catch(() => {
+  logger.error('Failed to remove legacy automatic synchronization preference.');
+});
 
 chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id) {

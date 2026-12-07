@@ -1,5 +1,5 @@
 import type { CalendarAccountState, CalendarEventInput, CalendarEventResource, CalendarResource } from '../models/google-calendar.model';
-import { GoogleAuthService } from './google-auth.service';
+import { GoogleAuthError, GoogleAuthService } from './google-auth.service';
 import { StorageService } from './storage.service';
 
 const BASE = 'https://www.googleapis.com/calendar/v3';
@@ -52,6 +52,10 @@ export class GoogleCalendarService {
         refreshed = true;
         await this.#auth.invalidateToken(context.token);
         continue;
+      }
+      if (response.status === 401) {
+        await this.#auth.rejectCalendarAuthorization(context.token);
+        throw new GoogleAuthError('AUTHORIZATION_REQUIRED', 'Google Calendar requiere una nueva autorización. Vuelve a conectar tu cuenta.');
       }
       if (response.ok) {
         try {

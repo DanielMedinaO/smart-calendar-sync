@@ -7,8 +7,6 @@ import {
   isUnlinkAccountsMessage,
   isGetGoogleCalendarStatusMessage,
   isGetLastSyncResultMessage,
-  isGetAutoSyncMessage,
-  isSetAutoSyncMessage,
   isGetCachedSmartClassesMessage,
   isGetSmartClassesMessage,
   isSmartFetchCompletedMessage,
@@ -184,22 +182,15 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
     return { data, fetchState, smartTabOpen };
   }
 
-  async function currentDestination() {
-    const linked = await deps.linking?.get();
-    if (!linked) return null;
-    const { sub } = await deps.googleAuth.getIdentityContext();
-    return linked.googleSub === sub ? linked : null;
-  }
-
   async function triggerAutoSync(fetched: SyncFetchResult): Promise<void> {
     if (!deps.calendarSync || !deps.linking || !fetched.response.success || !fetched.studentFingerprint) return;
     const linking = deps.linking;
     try {
       const destination = await linking.get();
-      if (!destination || !await storage.isAutoSyncEnabled(destination)) return;
+      if (!destination) return;
       if (destination.studentFingerprint !== fetched.studentFingerprint) return;
       const result = await deps.calendarSync.syncAutomatic(async () => {
-        if (!await storage.isAutoSyncEnabled(destination) || !await linking.matches(destination)) {
+        if (!await linking.matches(destination)) {
           throw new GoogleCalendarError('ACCOUNT_LINK_REQUIRED', 'El destino ya no está autorizado.');
         }
         const { sub } = await deps.googleAuth.getIdentityContext();
@@ -315,25 +306,6 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
     }
     if (isGetGoogleAuthStatusMessage(message)) {
       return fromPopup(sender) ? deps.googleAuth.getConnectionStatus() : undefined;
-    }
-    if (isGetAutoSyncMessage(message)) {
-      if (!fromPopup(sender)) return undefined;
-      return (deps.linking?.get() ?? Promise.resolve(null)).then(async (destination) => ({
-        enabled: destination !== null && await storage.isAutoSyncEnabled(destination),
-      }));
-    }
-    if (isSetAutoSyncMessage(message)) {
-      if (!fromPopup(sender) || !deps.linking) return undefined;
-      return (async () => {
-        if (!message.enabled) {
-          await storage.setAutoSyncEnabled(null);
-          return { enabled: false };
-        }
-        const destination = await currentDestination();
-        if (!destination) throw new Error('Conecta Google y confirma primero el destino mediante una sincronización manual.');
-        await storage.setAutoSyncEnabled(destination);
-        return { enabled: true };
-      })();
     }
     if (isSyncGoogleCalendarMessage(message)) {
       return fromPopup(sender) && deps.calendarSync

@@ -18,6 +18,7 @@ export interface GoogleAuthState {
   connectionRequested: boolean;
   status: GoogleAuthStatus;
   message: string | null;
+  calendarAuthorizationRejected?: boolean;
 }
 
 export const DISCONNECTED_GOOGLE_AUTH: GoogleAuthState = {
@@ -30,5 +31,6 @@ export function isGoogleAuthState(value: unknown): value is GoogleAuthState {
   if (typeof value !== 'object' || value === null) return false;
   if (!('connectionRequested' in value) || typeof value.connectionRequested !== 'boolean') return false;
   if (!('status' in value) || !(GOOGLE_AUTH_STATUSES as readonly unknown[]).includes(value.status)) return false;
-  return 'message' in value && (value.message === null || typeof value.message === 'string');
+  return 'message' in value && (value.message === null || typeof value.message === 'string') &&
+    (!('calendarAuthorizationRejected' in value) || typeof value.calendarAuthorizationRejected === 'boolean');
 }

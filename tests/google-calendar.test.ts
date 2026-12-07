@@ -106,6 +106,45 @@ describe('CalendarEventMapper', () => {
 });
 
 describe('Google Calendar sync', () => {
+  it('requires reconnection after two Calendar 401s, preserving the link and calendar across restart', async () => {
+    vi.setSystemTime(new Date(now));
+    const env = setup();
+    await env.auth.connect();
+    const destination = { googleSub: 'student-a', studentFingerprint: await env.linking.fingerprint('STUDENT123') };
+    await env.linking.authorize(destination);
+    await env.storage.saveCalendarAccount('student-a', {
+      calendar: { id: 'calendar@group.calendar.google.com', summary: 'SMART – English Classes' },
+      creationPending: false, lastResult: null, lastSuccessfulResult: null,
+    });
+    const original = env.fetchMock.getMockImplementation()!;
+    env.fetchMock.mockImplementation(async (url, init) =>
+      String(url).includes('/calendar/v3/') ? json({}, 401) : original(url, init));
+    const response = { success: true as const, classes: [item], fetchedAt: now, skippedCount: 0 };
+    const refresh = async () => {
+      await env.storage.saveSuccess(response, undefined, 'student-a');
+      return { response, studentFingerprint: destination.studentFingerprint, verifyStudent: async () => true };
+    };
+    const sync = new GoogleCalendarSyncService(env.auth, new GoogleCalendarService(env.auth, env.storage), env.storage, env.linking);
+    expect(await sync.sync(false, false, refresh)).toMatchObject({ ok: false, code: 'AUTHORIZATION_REQUIRED' });
+    const restarted = new GoogleAuthService(env.identity, env.area);
+    expect(await restarted.getConnectionStatus()).toMatchObject({ status: 'AUTHORIZATION_REQUIRED' });
+    expect(await env.linking.get()).toEqual(destination);
+    expect((await env.storage.getCalendarAccount('student-a'))?.calendar?.id).toBe('calendar@group.calendar.google.com');
+    expect(env.identity.getAuthToken.mock.calls.filter(([details]) => details.interactive)).toHaveLength(1);
+    env.fetchMock.mockImplementation(original);
+    expect(await restarted.connect()).toMatchObject({ status: 'CONNECTED', message: null });
+    expect(await env.linking.get()).toEqual(destination);
+  });
+
+  it.each(['AUTHORIZATION_REQUIRED', 'HTTP_401'])('clears an obsolete %s warning when Google is connected', async (code) => {
+    const env = setup();
+    await env.auth.connect();
+    await env.storage.saveAutoSyncResult('student-a', {
+      ok: false, code, message: 'La autorización de Google expiró.',
+    });
+    expect(await env.build().status()).toMatchObject({ error: null });
+  });
+
   it('preserves the authorized destination when Google requires authorization again', async () => {
     vi.setSystemTime(new Date(now));
     const { auth, identity, storage, linking, fetchMock } = setup();
@@ -150,41 +189,31 @@ describe('Google Calendar sync', () => {
         tabs: { query: async () => [{ id: 1, url: tab.tab.url }], sendMessage },
         extensionId: 'ext', extensionBaseUrl: 'chrome-extension://ext/',
       });
-      const enable = async () => handler({ type: 'SET_AUTO_SYNC', enabled: true }, popup);
       const report = async (result = response, studentDocument = 'STUDENT123') => {
         expect(await handler({ type: 'SMART_FETCH_STARTED' }, tab)).toEqual({ granted: true });
         return handler({ type: 'SMART_FETCH_COMPLETED', result, studentDocument }, tab);
       };
       const writes = () => env.fetchMock.mock.calls.filter(([url, init]) =>
         String(url).includes('/events') && init?.method === 'POST');
-      return { ...env, destination, handler, sync, sendMessage, enable, report, writes };
+      return { ...env, destination, handler, sync, sendMessage, report, writes };
     }
 
-    it('is disabled by default and requires an authorized destination to enable', async () => {
+    it('syncs by default, ignoring an older disabled preference, but requires a linked destination', async () => {
       const env = await prepare();
-      expect(await env.handler({ type: 'GET_AUTO_SYNC' }, popup)).toEqual({ enabled: false });
+      env.area.data.autoSyncPreference = { ...env.destination, enabled: false };
+      env.area.data.autoSyncEnabled = false;
       await env.report();
-      expect(env.writes()).toHaveLength(0);
+      expect(env.writes()).toHaveLength(1);
+      await env.storage.migrateAutoSyncPreference();
+      expect(env.area.data.autoSyncPreference).toBeUndefined();
+      expect(env.area.data.autoSyncEnabled).toBeUndefined();
       await env.linking.unlink();
-      await expect(env.enable()).rejects.toThrow();
-      expect(await env.storage.isAutoSyncEnabled(env.destination)).toBe(false);
-    });
-
-    it('isolates the preference by destination and permits disabling without Google', async () => {
-      const env = await prepare();
-      await env.enable();
-      expect(await env.storage.isAutoSyncEnabled({ ...env.destination, googleSub: 'student-b' })).toBe(false);
-      expect(await env.storage.isAutoSyncEnabled({ ...env.destination, studentFingerprint: 'b'.repeat(64) })).toBe(false);
-      await env.auth.disconnect();
-      expect(await env.handler({ type: 'GET_AUTO_SYNC' }, popup)).toEqual({ enabled: true });
-      expect(await env.handler({ type: 'SET_AUTO_SYNC', enabled: false }, popup)).toEqual({ enabled: false });
-      expect(await env.storage.isAutoSyncEnabled(env.destination)).toBe(false);
-      expect(env.handler({ type: 'SET_AUTO_SYNC', enabled: true }, tab)).toBeUndefined();
+      await env.report();
+      expect(env.writes()).toHaveLength(1);
     });
 
     it('syncs persisted classes without opening the popup or fetching SchoolPack again', async () => {
       const env = await prepare();
-      expect(await env.enable()).toEqual({ enabled: true });
       env.identity.getAuthToken.mockClear();
       expect(await env.report()).toEqual({ ok: true });
       expect(env.writes()).toHaveLength(1);
@@ -196,15 +225,22 @@ describe('Google Calendar sync', () => {
 
     it('also syncs a manual class refresh without triggering another refresh', async () => {
       const env = await prepare();
-      await env.enable();
       expect(await env.handler({ type: 'GET_SMART_CLASSES' }, popup)).toMatchObject({ success: true });
       expect(env.writes()).toHaveLength(1);
       expect(env.sendMessage.mock.calls.filter(([, message]) => message.type === 'FETCH_SMART_CLASSES')).toHaveLength(1);
     });
 
+    it('runs one complete manual sync without starting a second automatic sync', async () => {
+      const env = await prepare();
+      expect(await env.handler({ type: 'SYNC_GOOGLE_CALENDAR', confirmCreation: false, confirmDestination: false }, popup))
+        .toMatchObject({ ok: true, result: { created: 1 } });
+      expect(env.sendMessage.mock.calls.filter(([, message]) => message.type === 'FETCH_SMART_CLASSES')).toHaveLength(1);
+      expect(env.writes()).toHaveLength(1);
+      expect(env.area.data['autoSyncResult:student-a']).toBeUndefined();
+    });
+
     it('does not sync after a persistence error', async () => {
       const env = await prepare();
-      await env.enable();
       const original = env.area.set;
       env.area.set = async (values) => {
         if ('smartClasses' in values) throw new Error('disk error');
@@ -217,7 +253,6 @@ describe('Google Calendar sync', () => {
 
     it.each(['disconnected', 'authorization required'])('does not sync when Google is %s', async (condition) => {
       const env = await prepare();
-      await env.enable();
       if (condition === 'disconnected') await env.auth.disconnect();
       else env.identity.getAuthToken.mockRejectedValue(new Error('interaction required'));
       expect(await env.report()).toEqual({ ok: true });
@@ -231,7 +266,6 @@ describe('Google Calendar sync', () => {
 
     it('does not transfer classes after the student or Google account changes', async () => {
       const env = await prepare();
-      await env.enable();
       await env.report(response, 'OTHER123');
       expect(env.writes()).toHaveLength(0);
       expect(await env.linking.get()).toBeNull();
@@ -244,7 +278,6 @@ describe('Google Calendar sync', () => {
 
     it('rejects stale and empty classes without modifying Calendar', async () => {
       const env = await prepare();
-      await env.enable();
       await env.report({ ...response, fetchedAt: '2026-12-07T11:00:00Z' });
       expect(env.area.data['autoSyncResult:student-a']).toMatchObject({ result: { code: 'STALE_CLASSES' } });
       await env.report({ ...response, classes: [] });
@@ -254,7 +287,6 @@ describe('Google Calendar sync', () => {
 
     it('does not create a calendar without an explicit confirmation', async () => {
       const env = await prepare();
-      await env.enable();
       await env.storage.saveCalendarAccount('student-a', {
         calendar: null, creationPending: true, lastResult: null, lastSuccessfulResult: null,
       });
@@ -265,7 +297,6 @@ describe('Google Calendar sync', () => {
 
     it('keeps recovered classes and records a Calendar failure', async () => {
       const env = await prepare();
-      await env.enable();
       const original = env.fetchMock.getMockImplementation()!;
       env.fetchMock.mockImplementation(async (url, init) =>
         String(url).includes('/events') && init?.method === 'POST' ? json({}, 400) : original(url, init));
@@ -277,7 +308,6 @@ describe('Google Calendar sync', () => {
 
     it('blocks classes when the active student changes before writing', async () => {
       const env = await prepare();
-      await env.enable();
       env.sendMessage.mockImplementation(async () => ({ studentDocument: 'OTHER123' }));
       await env.report();
       expect(env.writes()).toHaveLength(0);
@@ -286,7 +316,6 @@ describe('Google Calendar sync', () => {
 
     it('uses deterministic ids and verifies an existing event rather than duplicating it', async () => {
       const env = await prepare();
-      await env.enable();
       const original = env.fetchMock.getMockImplementation()!;
       let createdId = '';
       env.fetchMock.mockImplementation(async (url, init) => {
@@ -311,7 +340,6 @@ describe('Google Calendar sync', () => {
 
     it('shares the manual sync lock and rejects another automatic fetch while syncing', async () => {
       const env = await prepare();
-      await env.enable();
       const original = env.fetchMock.getMockImplementation()!;
       let release: () => void = () => {};
       let entered: () => void = () => {};
@@ -331,8 +359,8 @@ describe('Google Calendar sync', () => {
       release();
       expect(await automatic).toEqual({ ok: true });
       expect(await manual).toMatchObject({ ok: true });
-      expect(env.writes()).toHaveLength(1);
-      expect(env.sendMessage.mock.calls.every(([, message]) => message.type === 'GET_STUDENT_IDENTITY')).toBe(true);
+      expect(env.writes()).toHaveLength(2);
+      expect(env.sendMessage.mock.calls.filter(([, message]) => message.type === 'FETCH_SMART_CLASSES')).toHaveLength(1);
     });
   });
 
@@ -650,7 +678,7 @@ describe('Google Calendar sync', () => {
 
     await handler({ type: 'SMART_FETCH_STARTED' }, tab);
     await handler({ type: 'SMART_FETCH_COMPLETED', result: { success: true, classes: [item], fetchedAt: now, skippedCount: 0 }, studentDocument: 'STUDENT123' }, tab);
-    expect(await storage.classesBelongTo('student-a', now)).toBe(false);
+    expect(await storage.classesBelongTo('student-a', now)).toBe(true);
     handler = makeHandler();
     expect(await runSync()).toMatchObject({ ok: true });
 
@@ -664,7 +692,7 @@ describe('Google Calendar sync', () => {
     ]));
     expect(sendMessage.mock.calls.filter(([, message]) => message.type === 'FETCH_SMART_CLASSES')).toHaveLength(7);
     expect(JSON.stringify(sendMessage.mock.calls)).not.toContain('test-token');
-    expect(fetchMock.mock.calls.filter(([url, init]) => String(url).includes('/events') && init?.method === 'POST')).toHaveLength(4);
+    expect(fetchMock.mock.calls.filter(([url, init]) => String(url).includes('/events') && init?.method === 'POST')).toHaveLength(6);
   });
 
   it('re-fetches for a changed Google account and current student, and never writes when identity changes during retrieval', async () => {

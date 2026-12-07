@@ -23,6 +23,8 @@ export class GoogleCalendarSyncService {
   readonly #storage: StorageService;
   readonly #linking: AccountLinkingService;
   #running: Promise<SyncResponse> | undefined;
+  #runningAutomatic = false;
+  #pendingManual: Promise<SyncResponse> | undefined;
   #pendingDestination: SyncDestination | undefined;
 
   constructor(auth: GoogleAuthService, calendar: GoogleCalendarService, storage: StorageService, linking: AccountLinkingService) {
@@ -32,32 +34,29 @@ export class GoogleCalendarSyncService {
     this.#linking = linking;
   }
 
-  get syncing(): boolean { return !!this.#running; }
+  get syncing(): boolean { return !!this.#running || !!this.#pendingManual; }
 
   clearPendingDestination(): void { this.#pendingDestination = undefined; }
 
   async status(): Promise<CalendarStatus> {
     try {
       let sub: string;
-      try {
-        ({ sub } = await this.#auth.getIdentityContext());
-      } catch (error) {
-        if (!(error instanceof GoogleAuthError && error.status === 'AUTHORIZATION_REQUIRED')) {
-          await this.#linking.unlink();
-          await this.#storage.clearClassOwner();
-        }
-        throw error;
-      }
+      ({ sub } = await this.#auth.getIdentityContext());
       const account = await this.#storage.getCalendarAccount(sub);
+      const automatic = await this.#storage.getAutoSyncResult(sub);
       const destination = await this.#linking.get();
       if (destination && destination.googleSub !== sub) {
         await this.#linking.unlink();
         await this.#storage.clearClassOwner();
       }
-      return { calendar: account?.calendar ?? null, lastResult: account?.lastResult ?? null,
-        lastSuccessfulResult: account?.lastSuccessfulResult ?? null, syncing: !!this.#running, error: null };
+      const recentFailure = automatic && !automatic.result.ok &&
+        !['AUTHORIZATION_REQUIRED', 'HTTP_401'].includes(automatic.result.code) &&
+        Date.parse(automatic.at) >= Date.parse(account?.lastResult?.syncedAt ?? '1970-01-01T00:00:00Z')
+        ? automatic.result.message : null;
+      return { linked: destination?.googleSub === sub, calendar: account?.calendar ?? null, lastResult: account?.lastResult ?? null,
+        lastSuccessfulResult: account?.lastSuccessfulResult ?? null, syncing: this.syncing, error: recentFailure };
     } catch (error) {
-      return { calendar: null, lastResult: null, lastSuccessfulResult: null, syncing: !!this.#running,
+      return { linked: false, calendar: null, lastResult: null, lastSuccessfulResult: null, syncing: this.syncing,
         error: error instanceof Error ? error.message : 'No se pudo verificar Google Calendar.' };
     }
   }
@@ -76,13 +75,22 @@ export class GoogleCalendarSyncService {
     if (automatic && this.#running) return Promise.resolve({
       ok: false, code: 'SYNC_IN_PROGRESS', message: 'Ya hay una sincronización en curso.',
     });
+    if (!automatic && this.#pendingManual) return this.#pendingManual;
+    if (this.#running && this.#runningAutomatic) {
+      const current = this.#running;
+      const queued = current.then(() => {
+        if (this.#running === current) this.#running = undefined;
+        this.#pendingManual = undefined;
+        return this.#start(confirmCreation, confirmDestination, refresh, false, progress);
+      });
+      this.#pendingManual = queued;
+      return queued;
+    }
     if (this.#running) return this.#running;
     const pending = this.#run(confirmCreation, confirmDestination, refresh, progress, automatic).catch(async (error: unknown): Promise<SyncResponse> => {
       const code = error instanceof GoogleCalendarError ? error.code : error instanceof GoogleAuthError ? error.status : 'SYNC_ERROR';
       if (code !== 'CONFIRM_DESTINATION' && code !== 'CONFIRM_CREATION') this.#pendingDestination = undefined;
-      if ((!automatic && error instanceof GoogleAuthError && error.status !== 'AUTHORIZATION_REQUIRED') ||
-          (error instanceof GoogleCalendarError && (error.code === 'ACCOUNT_CHANGED' || error.code === 'CONTEXT_CHANGED'))) {
-        if (error instanceof GoogleAuthError) logger.warn('identidad_google=false');
+      if (error instanceof GoogleCalendarError && (error.code === 'ACCOUNT_CHANGED' || error.code === 'CONTEXT_CHANGED')) {
         await this.#linking.unlink();
         await this.#storage.clearClassOwner();
       }
@@ -91,6 +99,7 @@ export class GoogleCalendarSyncService {
         message: error instanceof Error ? error.message : 'No fue posible sincronizar con Google Calendar.' };
     });
     this.#running = pending;
+    this.#runningAutomatic = automatic;
     void pending.finally(() => { if (this.#running === pending) this.#running = undefined; }).catch(() => undefined);
     return pending;
   }
@@ -221,6 +230,7 @@ export class GoogleCalendarSyncService {
         result.created++;
         outcome = 'created';
       } catch (error) {
+        if (error instanceof GoogleAuthError) throw error;
         if (error instanceof GoogleCalendarError && error.code === 'ACCOUNT_CHANGED') throw error;
         if (error instanceof GoogleCalendarError && error.status === 409) {
           try {
@@ -233,6 +243,7 @@ export class GoogleCalendarSyncService {
             result.alreadyExists++;
             outcome = 'alreadyExists';
           } catch (conflict) {
+            if (conflict instanceof GoogleAuthError) throw conflict;
             if (conflict instanceof GoogleCalendarError && conflict.code === 'ACCOUNT_CHANGED') throw conflict;
             result.failed++;
             outcome = 'failed';
