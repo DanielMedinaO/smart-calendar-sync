@@ -12,6 +12,10 @@ import {
   type StoredSmartData,
 } from '../models/storage.model';
 import { getCurrentMonthRange } from '../utils/date';
+import { isCalendarAccountState, type CalendarAccountState } from '../models/google-calendar.model';
+
+const ACCOUNT_PREFIX = 'googleCalendarAccount:';
+const CLASS_OWNER_KEY = 'smartClassesOwner';
 
 /** The subset of `chrome.storage.StorageArea` used here, so tests can provide a fake. */
 export interface StorageArea {
@@ -61,6 +65,44 @@ export class StorageService {
     return isStoredSmartData(value) ? value : null;
   }
 
+  async getCalendarAccount(sub: string): Promise<CalendarAccountState | null> {
+    const key = ACCOUNT_PREFIX + sub;
+    const value = (await this.#area.get(key))[key];
+    if (value === undefined) return null;
+    if (!isCalendarAccountState(value)) {
+      if (typeof value === 'object' && value !== null &&
+          (!('calendar' in value) ||
+            (typeof value.calendar === 'object' && value.calendar !== null &&
+              (!('id' in value.calendar) || typeof value.calendar.id !== 'string' || value.calendar.id === '')))) {
+        const recoverable = { ...value, calendar: null, creationPending: true };
+        if (isCalendarAccountState(recoverable)) return recoverable;
+      }
+      throw new Error('Los datos del calendario almacenado son inválidos.');
+    }
+    return value;
+  }
+
+  saveCalendarAccount(sub: string, value: CalendarAccountState): Promise<void> {
+    return this.#serial(() => this.#area.set({ [ACCOUNT_PREFIX + sub]: value }));
+  }
+
+  saveClassOwner(sub: string, fetchedAt: string, classes: SmartClassesSuccess['classes']): Promise<void> {
+    return this.#serial(async () => {
+      const current = await this.getData();
+      if (current?.fetchedAt !== fetchedAt ||
+          JSON.stringify(current.classes) !== JSON.stringify(classes.map(toStoredClass))) {
+        throw new Error('Las clases cambiaron durante la comprobación de la cuenta.');
+      }
+      await this.#area.set({ [CLASS_OWNER_KEY]: { sub, fetchedAt } });
+    });
+  }
+
+  async classesBelongTo(sub: string, fetchedAt: string): Promise<boolean> {
+    const value = (await this.#area.get(CLASS_OWNER_KEY))[CLASS_OWNER_KEY];
+    return typeof value === 'object' && value !== null &&
+      'sub' in value && value.sub === sub && 'fetchedAt' in value && value.fetchedAt === fetchedAt;
+  }
+
   async getFetchState(): Promise<StoredFetchState> {
     const stored = await this.#area.get(STORAGE_KEY_FETCH_STATE);
     const value = stored[STORAGE_KEY_FETCH_STATE];
@@ -100,6 +142,7 @@ export class StorageService {
         queryRange,
         lastSuccessfulFetch: result.fetchedAt,
       };
+      await this.#area.remove(CLASS_OWNER_KEY);
       await this.#area.set({ [STORAGE_KEY_CLASSES]: data });
       await this.#writeState({ ...IDLE_FETCH_STATE });
     });
@@ -129,7 +172,7 @@ export class StorageService {
 
   /** Deletes every locally stored class and the fetch state. */
   clear(): Promise<void> {
-    return this.#serial(() => this.#area.remove([STORAGE_KEY_CLASSES, STORAGE_KEY_FETCH_STATE]));
+    return this.#serial(() => this.#area.remove([STORAGE_KEY_CLASSES, STORAGE_KEY_FETCH_STATE, CLASS_OWNER_KEY]));
   }
 
   #writeState(state: StoredFetchState): Promise<void> {

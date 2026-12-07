@@ -3,6 +3,8 @@ import {
   MESSAGE_CONNECT_GOOGLE,
   MESSAGE_DISCONNECT_GOOGLE,
   MESSAGE_GET_GOOGLE_AUTH_STATUS,
+  MESSAGE_SYNC_GOOGLE_CALENDAR,
+  MESSAGE_GET_GOOGLE_CALENDAR_STATUS,
   MESSAGE_GET_CACHED_SMART_CLASSES,
   MESSAGE_GET_SMART_CLASSES,
   MESSAGE_PING,
@@ -14,6 +16,7 @@ import {
 } from '../models/messages';
 import { isCachedSmartClassesResponse, type CachedSmartClassesResponse } from '../models/storage.model';
 import { isGoogleAuthState, type GoogleAuthState } from '../models/google-auth.model';
+import { isCalendarStatus, isSyncResponse, type CalendarStatus, type SyncResponse } from '../models/google-calendar.model';
 
 /** Subset of `chrome.runtime` needed here, so it can be faked in tests. */
 export interface MessageSender {
@@ -21,8 +24,8 @@ export interface MessageSender {
 }
 
 const DEFAULT_TIMEOUT_MS = 3000;
-/** Above the background's per-tab wait (initialization + query + closing). */
-const SMART_CLASSES_TIMEOUT_MS = 55_000;
+/** Includes the per-tab wait plus identity verification before and after the query. */
+const SMART_CLASSES_TIMEOUT_MS = 90_000;
 
 /** Sends PING to the background service worker and resolves with its PONG. */
 export async function sendPing(
@@ -91,5 +94,17 @@ export async function requestGoogleAuth(
 ): Promise<GoogleAuthState> {
   const response = await runtime.sendMessage({ type });
   if (!isGoogleAuthState(response)) throw new Error('Unexpected Google authorization response');
+  return response;
+}
+
+export async function requestCalendarStatus(runtime: MessageSender): Promise<CalendarStatus> {
+  const response = await runtime.sendMessage({ type: MESSAGE_GET_GOOGLE_CALENDAR_STATUS });
+  if (!isCalendarStatus(response)) throw new Error('Respuesta inválida del estado de sincronización.');
+  return response;
+}
+
+export async function requestCalendarSync(runtime: MessageSender, confirmCreation: boolean, confirmStudent: boolean): Promise<SyncResponse> {
+  const response = await runtime.sendMessage({ type: MESSAGE_SYNC_GOOGLE_CALENDAR, confirmCreation, confirmStudent });
+  if (!isSyncResponse(response)) throw new Error('Respuesta inválida de sincronización.');
   return response;
 }

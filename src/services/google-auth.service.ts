@@ -2,6 +2,7 @@ import {
   DISCONNECTED_GOOGLE_AUTH,
   GOOGLE_AUTH_STORAGE_KEY,
   GOOGLE_CALENDAR_SCOPE,
+  GOOGLE_OPENID_SCOPE,
   isGoogleAuthState,
   type GoogleAuthState,
   type GoogleAuthStatus,
@@ -80,13 +81,18 @@ export class GoogleAuthService {
 
   async #token(interactive: boolean): Promise<string> {
     try {
-      const result = await this.#identity.getAuthToken({ interactive, scopes: [GOOGLE_CALENDAR_SCOPE] });
+      const result = await this.#identity.getAuthToken({ interactive, scopes: [GOOGLE_OPENID_SCOPE, GOOGLE_CALENDAR_SCOPE] });
       if (typeof result.token !== 'string' || result.token.trim().length === 0) {
         throw new GoogleAuthError('AUTHORIZATION_REQUIRED', 'Google no proporcionó un token válido. Vuelve a conectar tu cuenta.');
       }
-      if (result.grantedScopes !== undefined && !result.grantedScopes.includes(GOOGLE_CALENDAR_SCOPE)) {
+      if (result.grantedScopes !== undefined &&
+          ![GOOGLE_OPENID_SCOPE, GOOGLE_CALENDAR_SCOPE].every((scope) => result.grantedScopes?.includes(scope))) {
         await this.#identity.removeCachedAuthToken({ token: result.token });
         throw new GoogleAuthError('INSUFFICIENT_SCOPES', 'No se concedió el permiso de Google Calendar requerido. Vuelve a conectar y acepta el permiso.');
+      }
+      if (result.grantedScopes === undefined) {
+        await this.#identity.removeCachedAuthToken({ token: result.token });
+        throw new GoogleAuthError('INSUFFICIENT_SCOPES', 'No se pudieron comprobar los permisos concedidos. Vuelve a conectar tu cuenta.');
       }
       return result.token;
     } catch (error) {
@@ -138,6 +144,7 @@ export class GoogleAuthService {
     if (!state.connectionRequested) {
       throw new GoogleAuthError('DISCONNECTED', 'Conecta tu cuenta de Google antes de continuar.');
     }
+
     if (this.#connecting) {
       throw new GoogleAuthError('CONNECTING', 'La autorización de Google está en curso.');
     }
@@ -155,6 +162,48 @@ export class GoogleAuthService {
       throw new GoogleAuthError('DISCONNECTED', 'La cuenta de Google está desconectada.');
     }
     return token;
+  }
+
+  /** The returned token and subject belong together and must stay in the background. */
+  async getIdentityContext(): Promise<{ token: string; sub: string }> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const generation = this.#generation;
+      const token = await this.getAccessToken();
+      let response: Response;
+      try {
+        response = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(15_000),
+        });
+      } catch {
+        throw new GoogleAuthError('ERROR', 'No se pudo verificar la identidad de Google. Comprueba tu conexión.');
+      }
+      if (response.status === 401) {
+        await this.invalidateToken(token);
+        if (attempt === 0) continue;
+      }
+      if (response.status === 429 || response.status >= 500) {
+        throw new GoogleAuthError('ERROR', 'No se pudo verificar la identidad de Google temporalmente. Vuelve a intentarlo.');
+      }
+      if (!response.ok) {
+        throw new GoogleAuthError('AUTHORIZATION_REQUIRED', 'No se pudo verificar la identidad de Google. Vuelve a conectar tu cuenta.');
+      }
+      let value: unknown;
+      try { value = await response.json(); } catch {
+        throw new GoogleAuthError('AUTHORIZATION_REQUIRED', 'Google no proporcionó una identidad válida. Vuelve a conectar tu cuenta.');
+      }
+      if (typeof value !== 'object' || value === null || !('sub' in value) ||
+          typeof value.sub !== 'string' || !/^[\x21-\x7e]{1,255}$/.test(value.sub)) {
+        throw new GoogleAuthError('AUTHORIZATION_REQUIRED', 'Google no proporcionó una identidad válida. Vuelve a conectar tu cuenta.');
+      }
+      const state = await this.#serial(() => this.#read());
+      if (generation !== this.#generation || !state.connectionRequested) {
+        await this.#identity.removeCachedAuthToken({ token });
+        throw new GoogleAuthError('DISCONNECTED', 'La cuenta de Google está desconectada.');
+      }
+      return { token, sub: value.sub };
+    }
+    throw new GoogleAuthError('AUTHORIZATION_REQUIRED', 'Vuelve a conectar tu cuenta de Google.');
   }
 
   async getConnectionStatus(): Promise<GoogleAuthState> {

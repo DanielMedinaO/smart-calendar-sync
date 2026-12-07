@@ -1,0 +1,93 @@
+export interface CalendarResource {
+  id: string;
+  summary: string;
+  description?: string;
+  timeZone?: string;
+}
+
+export interface CalendarEventInput {
+  id: string;
+  summary: string;
+  location: string;
+  description: string;
+  start: { dateTime: string; timeZone: string };
+  end: { dateTime: string; timeZone: string };
+  reminders: { useDefault: false; overrides: { method: 'popup'; minutes: number }[] };
+  extendedProperties: { private: { managedBy: string; source: string; fingerprint: string; schemaVersion: string } };
+}
+
+export interface CalendarEventResource {
+  id: string;
+  status?: string;
+  extendedProperties?: { private?: Record<string, string> };
+}
+
+export interface SyncResult {
+  created: number;
+  alreadyExists: number;
+  failed: number;
+  skipped: number;
+  syncedAt: string;
+  calendarId: string;
+  nextClass: 'created' | 'alreadyExists' | 'failed' | null;
+  errors: string[];
+}
+
+export interface CalendarAccountState {
+  calendar: CalendarResource | null;
+  creationPending: boolean;
+  lastResult: SyncResult | null;
+  lastSuccessfulResult: SyncResult | null;
+}
+
+export interface CalendarStatus {
+  calendar: CalendarResource | null;
+  lastResult: SyncResult | null;
+  lastSuccessfulResult: SyncResult | null;
+  syncing: boolean;
+  error: string | null;
+}
+export interface LastSyncResultResponse {
+  result: SyncResult | null;
+  error: string | null;
+}
+
+export type SyncResponse =
+  | { ok: true; result: SyncResult }
+  | { ok: false; code: string; message: string };
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
+
+export function isSyncResult(value: unknown): value is SyncResult {
+  return isRecord(value) && ['created', 'alreadyExists', 'failed', 'skipped'].every(
+    (key) => typeof value[key] === 'number' && Number.isInteger(value[key]) && Number(value[key]) >= 0,
+  ) && typeof value.syncedAt === 'string' && typeof value.calendarId === 'string' &&
+    (value.nextClass === null || value.nextClass === 'created' || value.nextClass === 'alreadyExists' || value.nextClass === 'failed') &&
+    Array.isArray(value.errors) && value.errors.every((error: unknown) => typeof error === 'string');
+}
+
+export function isCalendarResource(value: unknown): value is CalendarResource {
+  return isRecord(value) && typeof value.id === 'string' && value.id.length > 0 &&
+    typeof value.summary === 'string' &&
+    (value.description === undefined || typeof value.description === 'string') &&
+    (value.timeZone === undefined || typeof value.timeZone === 'string');
+}
+
+export function isCalendarAccountState(value: unknown): value is CalendarAccountState {
+  return isRecord(value) && (value.calendar === null || isCalendarResource(value.calendar)) &&
+    typeof value.creationPending === 'boolean' &&
+    (value.lastResult === null || isSyncResult(value.lastResult)) &&
+    (value.lastSuccessfulResult === null || isSyncResult(value.lastSuccessfulResult));
+}
+
+export function isCalendarStatus(value: unknown): value is CalendarStatus {
+  return isRecord(value) && (value.calendar === null || isCalendarResource(value.calendar)) &&
+    (value.lastResult === null || isSyncResult(value.lastResult)) &&
+    (value.lastSuccessfulResult === null || isSyncResult(value.lastSuccessfulResult)) &&
+    typeof value.syncing === 'boolean' && (value.error === null || typeof value.error === 'string');
+}
+
+export function isSyncResponse(value: unknown): value is SyncResponse {
+  return isRecord(value) && (value.ok === true ? isSyncResult(value.result) :
+    value.ok === false && typeof value.code === 'string' && typeof value.message === 'string');
+}

@@ -1,5 +1,7 @@
 import { handleMessage } from '../services/messageHandler';
 import { GoogleAuthService } from '../services/google-auth.service';
+import { GoogleCalendarService } from '../services/google-calendar.service';
+import { GoogleCalendarSyncService } from '../services/google-calendar-sync.service';
 import type { StorageArea } from '../services/storage.service';
 import { StorageService } from '../services/storage.service';
 import { logger } from '../utils/logger';
@@ -10,9 +12,12 @@ chrome.runtime.onInstalled.addListener(() => {
 });
 
 const googleAuth = new GoogleAuthService(chrome.identity, chrome.storage.local as StorageArea);
+const storage = new StorageService(chrome.storage.local as StorageArea);
+const calendarSync = new GoogleCalendarSyncService(googleAuth, new GoogleCalendarService(googleAuth, storage), storage);
 const handle = createBackgroundHandler({
-  storage: new StorageService(chrome.storage.local as StorageArea),
+  storage,
   googleAuth,
+  calendarSync,
   tabs: {
     query: (queryInfo) => chrome.tabs.query(queryInfo),
     sendMessage: (tabId, message, options) => chrome.tabs.sendMessage(tabId, message, options),

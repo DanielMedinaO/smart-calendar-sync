@@ -15,6 +15,17 @@ export const MESSAGE_CLEAR_SMART_DATA = 'CLEAR_SMART_DATA';
 export const MESSAGE_CONNECT_GOOGLE = 'CONNECT_GOOGLE';
 export const MESSAGE_DISCONNECT_GOOGLE = 'DISCONNECT_GOOGLE';
 export const MESSAGE_GET_GOOGLE_AUTH_STATUS = 'GET_GOOGLE_AUTH_STATUS';
+export const MESSAGE_SYNC_GOOGLE_CALENDAR = 'SYNC_GOOGLE_CALENDAR';
+export const MESSAGE_GET_GOOGLE_CALENDAR_STATUS = 'GET_GOOGLE_CALENDAR_STATUS';
+export const MESSAGE_GET_LAST_SYNC_RESULT = 'GET_LAST_SYNC_RESULT';
+
+export interface SyncGoogleCalendarMessage {
+  type: typeof MESSAGE_SYNC_GOOGLE_CALENDAR;
+  confirmCreation: boolean;
+  confirmStudent: boolean;
+}
+export interface GetGoogleCalendarStatusMessage { type: typeof MESSAGE_GET_GOOGLE_CALENDAR_STATUS }
+export interface GetLastSyncResultMessage { type: typeof MESSAGE_GET_LAST_SYNC_RESULT }
 
 export interface ConnectGoogleMessage {
   type: typeof MESSAGE_CONNECT_GOOGLE;
@@ -104,7 +115,10 @@ export type PopupToBackgroundMessage =
   | ClearSmartDataMessage
   | ConnectGoogleMessage
   | DisconnectGoogleMessage
-  | GetGoogleAuthStatusMessage;
+  | GetGoogleAuthStatusMessage
+  | SyncGoogleCalendarMessage
+  | GetGoogleCalendarStatusMessage
+  | GetLastSyncResultMessage;
 export type BackgroundToContentMessage = FetchSmartClassesMessage;
 export type ExtensionMessage =
   | PopupToBackgroundMessage
@@ -134,6 +148,17 @@ function hasType(value: unknown): value is { type: unknown } {
   return typeof value === 'object' && value !== null && 'type' in value;
 }
 
+export function isSyncGoogleCalendarMessage(value: unknown): value is SyncGoogleCalendarMessage {
+  return hasType(value) && value.type === MESSAGE_SYNC_GOOGLE_CALENDAR &&
+    'confirmCreation' in value && typeof value.confirmCreation === 'boolean' &&
+    'confirmStudent' in value && typeof value.confirmStudent === 'boolean';
+}
+export function isGetGoogleCalendarStatusMessage(value: unknown): value is GetGoogleCalendarStatusMessage {
+  return hasType(value) && value.type === MESSAGE_GET_GOOGLE_CALENDAR_STATUS;
+}
+export function isGetLastSyncResultMessage(value: unknown): value is GetLastSyncResultMessage {
+  return hasType(value) && value.type === MESSAGE_GET_LAST_SYNC_RESULT;
+}
 export function isConnectGoogleMessage(value: unknown): value is ConnectGoogleMessage {
   return hasType(value) && value.type === MESSAGE_CONNECT_GOOGLE;
 }

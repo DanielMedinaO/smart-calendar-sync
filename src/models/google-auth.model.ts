@@ -1,5 +1,6 @@
 export const GOOGLE_AUTH_STORAGE_KEY = 'googleAuth';
 export const GOOGLE_CALENDAR_SCOPE = 'https://www.googleapis.com/auth/calendar.app.created';
+export const GOOGLE_OPENID_SCOPE = 'openid';
 
 export const GOOGLE_AUTH_STATUSES = [
   'DISCONNECTED',

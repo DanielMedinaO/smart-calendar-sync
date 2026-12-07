@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createBackgroundHandler } from '../src/background/handlers';
-import { GOOGLE_AUTH_STORAGE_KEY, GOOGLE_CALENDAR_SCOPE } from '../src/models/google-auth.model';
+import { GOOGLE_AUTH_STORAGE_KEY, GOOGLE_CALENDAR_SCOPE, GOOGLE_OPENID_SCOPE } from '../src/models/google-auth.model';
 import { GoogleAuthService } from '../src/services/google-auth.service';
 import { StorageService } from '../src/services/storage.service';
 import { createFakeArea } from './fixtures/fake-storage';
@@ -10,7 +10,7 @@ function setup() {
   const identity = {
     getAuthToken: vi.fn(async (_details?: chrome.identity.TokenDetails): Promise<chrome.identity.GetAuthTokenResult> => ({
       token: 'private-token',
-      grantedScopes: [GOOGLE_CALENDAR_SCOPE],
+      grantedScopes: [GOOGLE_OPENID_SCOPE, GOOGLE_CALENDAR_SCOPE],
     })),
     removeCachedAuthToken: vi.fn(async (_details: chrome.identity.InvalidTokenDetails) => {}),
     clearAllCachedAuthTokens: vi.fn(async () => {}),
@@ -23,7 +23,7 @@ describe('GoogleAuthService', () => {
   it('connects interactively with only the required scope and stores no token', async () => {
     const { auth, area, identity } = setup();
     expect(await auth.connect()).toEqual({ connectionRequested: true, status: 'CONNECTED', message: null });
-    expect(identity.getAuthToken).toHaveBeenCalledWith({ interactive: true, scopes: [GOOGLE_CALENDAR_SCOPE] });
+    expect(identity.getAuthToken).toHaveBeenCalledWith({ interactive: true, scopes: [GOOGLE_OPENID_SCOPE, GOOGLE_CALENDAR_SCOPE] });
     expect(JSON.stringify(area.data)).not.toContain('private-token');
   });
 
@@ -43,10 +43,10 @@ describe('GoogleAuthService', () => {
     expect(identity.removeCachedAuthToken).toHaveBeenCalledWith({ token: 'private-token' });
   });
 
-  it('accepts a token when Chrome does not report granted scopes', async () => {
+  it('rejects a token when Chrome does not report granted scopes', async () => {
     const { auth, identity } = setup();
     identity.getAuthToken.mockResolvedValueOnce({ token: 'private-token' });
-    expect(await auth.connect()).toMatchObject({ status: 'CONNECTED' });
+    expect(await auth.connect()).toMatchObject({ status: 'INSUFFICIENT_SCOPES' });
   });
 
   it('checks status and obtains tokens non-interactively after connecting', async () => {
@@ -54,7 +54,7 @@ describe('GoogleAuthService', () => {
     await auth.connect();
     expect(await auth.getConnectionStatus()).toMatchObject({ status: 'CONNECTED' });
     expect(await auth.getAccessToken()).toBe('private-token');
-    expect(identity.getAuthToken).toHaveBeenLastCalledWith({ interactive: false, scopes: [GOOGLE_CALENDAR_SCOPE] });
+    expect(identity.getAuthToken).toHaveBeenLastCalledWith({ interactive: false, scopes: [GOOGLE_OPENID_SCOPE, GOOGLE_CALENDAR_SCOPE] });
     identity.getAuthToken.mockRejectedValueOnce(new Error('OAuth2 not granted or revoked'));
     expect(await auth.getConnectionStatus()).toMatchObject({ status: 'AUTHORIZATION_REQUIRED' });
   });
@@ -83,7 +83,7 @@ describe('GoogleAuthService', () => {
     await auth.connect();
     identity.getAuthToken.mockClear();
     expect(await service().getConnectionStatus()).toMatchObject({ status: 'CONNECTED' });
-    expect(identity.getAuthToken).toHaveBeenCalledWith({ interactive: false, scopes: [GOOGLE_CALENDAR_SCOPE] });
+    expect(identity.getAuthToken).toHaveBeenCalledWith({ interactive: false, scopes: [GOOGLE_OPENID_SCOPE, GOOGLE_CALENDAR_SCOPE] });
     area.data[GOOGLE_AUTH_STORAGE_KEY] = { connectionRequested: true, status: 'CONNECTING', message: null };
     identity.getAuthToken.mockRejectedValueOnce(new Error('interaction required'));
     expect(await service().getConnectionStatus()).toMatchObject({ status: 'AUTHORIZATION_REQUIRED' });
@@ -118,7 +118,7 @@ describe('GoogleAuthService', () => {
     const connecting = auth.connect();
     await vi.waitFor(() => expect(identity.getAuthToken).toHaveBeenCalled());
     await auth.disconnect();
-    resolve({ token: 'private-token', grantedScopes: [GOOGLE_CALENDAR_SCOPE] });
+    resolve({ token: 'private-token', grantedScopes: [GOOGLE_OPENID_SCOPE, GOOGLE_CALENDAR_SCOPE] });
     expect(await connecting).toMatchObject({ status: 'DISCONNECTED' });
     expect(identity.clearAllCachedAuthTokens).toHaveBeenCalledTimes(2);
     expect(area.data[GOOGLE_AUTH_STORAGE_KEY]).toMatchObject({ status: 'DISCONNECTED', connectionRequested: false });
@@ -140,7 +140,7 @@ describe('GoogleAuthService', () => {
     const token = auth.getAccessToken();
     await vi.waitFor(() => expect(identity.getAuthToken).toHaveBeenCalledTimes(2));
     await auth.disconnect();
-    resolve({ token: 'private-token' });
+    resolve({ token: 'private-token', grantedScopes: [GOOGLE_OPENID_SCOPE, GOOGLE_CALENDAR_SCOPE] });
     await expect(token).rejects.toMatchObject({ status: 'DISCONNECTED' });
     expect(identity.removeCachedAuthToken).toHaveBeenCalledWith({ token: 'private-token' });
   });
@@ -167,7 +167,7 @@ describe('Google authorization messaging', () => {
     const ignoredResponse = handle({ type: 'CONNECT_GOOGLE' }, popup);
     await vi.waitFor(() => expect(identity.getAuthToken).toHaveBeenCalled());
     expect(await handle({ type: 'GET_GOOGLE_AUTH_STATUS' }, popup)).toMatchObject({ status: 'CONNECTING' });
-    resolve({ token: 'private-token', grantedScopes: [GOOGLE_CALENDAR_SCOPE] });
+    resolve({ token: 'private-token', grantedScopes: [GOOGLE_OPENID_SCOPE, GOOGLE_CALENDAR_SCOPE] });
     await ignoredResponse;
     expect(area.data[GOOGLE_AUTH_STORAGE_KEY]).toMatchObject({ status: 'CONNECTED' });
     expect(JSON.stringify(area.data)).not.toContain('private-token');

@@ -1,0 +1,366 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { GoogleAuthService } from '../src/services/google-auth.service';
+import { GoogleCalendarService } from '../src/services/google-calendar.service';
+import { GoogleCalendarSyncService } from '../src/services/google-calendar-sync.service';
+import { GOOGLE_CALENDAR_SCOPE, GOOGLE_OPENID_SCOPE } from '../src/models/google-auth.model';
+import type { SmartClass } from '../src/models/smart-class.model';
+import { StorageService } from '../src/services/storage.service';
+import { mapCalendarEvent } from '../src/utils/calendar-event.mapper';
+import { createBackgroundHandler } from '../src/background/handlers';
+import { createFakeArea } from './fixtures/fake-storage';
+import { toSmartClass } from '../src/models/storage.model';
+
+const now = '2026-12-07T12:00:00.000Z';
+const item: SmartClass = {
+  id: 'temporary-schoolpack-id', name: 'TEST', level: 'A1', classNumber: '5',
+  group: 'G1', campus: 'Sede Uno', classroom: '2', virtualLink: null,
+  startTime: '2026-12-07T18:00:00-05:00', endTime: '2026-12-07T19:30:00-05:00',
+  durationMinutes: 90, notes: 'información privada ignorada',
+};
+const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), {
+  status, headers: { 'content-type': 'application/json' },
+});
+async function bindClasses(storage: StorageService): Promise<void> {
+  const data = await storage.getData();
+  if (!data) throw new Error('Missing fixture classes');
+  await storage.saveClassOwner('student-a', data.fetchedAt, data.classes.map(toSmartClass));
+}
+
+function setup() {
+  const area = createFakeArea();
+  const storage = new StorageService(area);
+  const identity = {
+    getAuthToken: vi.fn(async () => ({ token: 'test-token', grantedScopes: [GOOGLE_OPENID_SCOPE, GOOGLE_CALENDAR_SCOPE] })),
+    removeCachedAuthToken: vi.fn(async () => {}),
+    clearAllCachedAuthTokens: vi.fn(async () => {}),
+  };
+  let sub = 'student-a';
+  const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const target = String(url);
+    if (target.includes('/userinfo')) return json({ sub });
+    if (target.endsWith('/calendars') && init?.method === 'POST') return json({ id: 'calendar@group.calendar.google.com', summary: 'SMART – English Classes' });
+    if (target.includes('/events') && init?.method === 'POST') return json({ id: JSON.parse(String(init.body)).id });
+    if (target.includes('/users/me/calendarList/')) return json({ id: 'calendar@group.calendar.google.com', accessRole: 'owner' });
+    if (target.includes('/calendars/')) return json({ id: 'calendar@group.calendar.google.com', summary: 'SMART – English Classes' });
+    throw new Error('Unexpected request');
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  const auth = new GoogleAuthService(identity, area);
+  const build = () => new GoogleCalendarSyncService(auth, new GoogleCalendarService(auth, storage), storage);
+  return { area, storage, identity, auth, build, fetchMock, setSub: (value: string) => { sub = value; } };
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe('CalendarEventMapper', () => {
+  it('normalizes dates and fingerprint without exposing notes or identifiers', async () => {
+    const first = await mapCalendarEvent(item);
+    const second = await mapCalendarEvent({ ...item, id: 'different', campus: '  SEDE   UNO ', startTime: '2026-12-07T23:00:00Z', endTime: '2026-12-08T00:30:00Z' });
+    expect(first.id).toMatch(/^[a-f0-9]{64}$/);
+    expect(first.id).toBe(second.id);
+    expect(first.start).toEqual({ dateTime: '2026-12-07T18:00:00-05:00', timeZone: 'America/Bogota' });
+    expect(first.end.dateTime).toBe('2026-12-07T19:30:00-05:00');
+    expect(first.reminders).toEqual({ useDefault: false, overrides: [{ method: 'popup', minutes: 1440 }, { method: 'popup', minutes: 30 }] });
+    expect(JSON.stringify(first)).not.toContain('temporary-schoolpack-id');
+    expect(JSON.stringify(first)).not.toContain('información privada');
+    expect(first.extendedProperties.private.fingerprint).toBe(first.id);
+  });
+
+  it('handles missing class number and rejects invalid dates or duration', async () => {
+    expect((await mapCalendarEvent({ ...item, classNumber: null })).summary).toBe('SMART | Clase – A1');
+    await expect(mapCalendarEvent({ ...item, startTime: '2026-02-30T12:00:00Z' })).rejects.toThrow();
+    await expect(mapCalendarEvent({ ...item, durationMinutes: 10 })).rejects.toThrow();
+    await expect(mapCalendarEvent({ ...item, campus: null })).rejects.toThrow();
+  });
+
+  it('retains fractional seconds when normalizing and fingerprinting instants', async () => {
+    const precise = await mapCalendarEvent({ ...item, startTime: '2026-12-07T18:00:00.250-05:00', endTime: '2026-12-07T19:30:00.250-05:00' });
+    expect(precise.start.dateTime).toBe('2026-12-07T18:00:00.250-05:00');
+    expect(precise.id).not.toBe((await mapCalendarEvent(item)).id);
+  });
+});
+
+describe('Google Calendar manual sync', () => {
+  it('requires explicit student confirmation before accessing Calendar', async () => {
+    vi.setSystemTime(new Date(now));
+    const { auth, storage, build, fetchMock } = setup();
+    await auth.connect();
+    await storage.saveSuccess({ success: true, classes: [item], fetchedAt: now, skippedCount: 0 });
+    await bindClasses(storage);
+    expect(await build().sync(false, false)).toMatchObject({ ok: false, code: 'CONFIRM_STUDENT' });
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/calendar/v3/'))).toBe(false);
+  });
+
+  it('creates only after confirmation, reuses the calendar and survives a worker restart', async () => {
+    vi.setSystemTime(new Date(now));
+    const { auth, storage, build, fetchMock } = setup();
+    await auth.connect();
+    await storage.saveSuccess({ success: true, classes: [item], fetchedAt: now, skippedCount: 0 });
+    await bindClasses(storage);
+    expect(await build().sync(false, true)).toMatchObject({ ok: false, code: 'CONFIRM_CREATION' });
+    expect(await build().sync(true, true)).toMatchObject({ ok: true, result: { created: 1, nextClass: 'created' } });
+    expect((await build().status()).lastSuccessfulResult).toMatchObject({ created: 1 });
+    await build().sync(false, true);
+    expect(fetchMock.mock.calls.filter(([url, init]) => String(url).endsWith('/calendars') && init?.method === 'POST')).toHaveLength(1);
+  });
+
+  it('does not retry an ambiguous calendar creation and requires confirmation again', async () => {
+    vi.setSystemTime(new Date(now));
+    const { auth, storage, build, fetchMock } = setup();
+    await auth.connect();
+    await storage.saveSuccess({ success: true, classes: [item], fetchedAt: now, skippedCount: 0 });
+    await bindClasses(storage);
+    const original = fetchMock.getMockImplementation();
+    fetchMock.mockImplementation(async (url, init) => {
+      if (String(url).endsWith('/calendars') && init?.method === 'POST') throw new Error('network');
+      return original!(url, init);
+    });
+    expect(await build().sync(true, true)).toMatchObject({ ok: false });
+    expect(await build().sync(false, true)).toMatchObject({ ok: false, code: 'CONFIRM_CREATION' });
+    expect(fetchMock.mock.calls.filter(([url, init]) => String(url).endsWith('/calendars') && init?.method === 'POST')).toHaveLength(1);
+  });
+
+  it('blocks stale data and account changes before touching Calendar', async () => {
+    vi.setSystemTime(new Date(now));
+    const { auth, storage, build, setSub, fetchMock } = setup();
+    await auth.connect();
+    await storage.saveSuccess({ success: true, classes: [item], fetchedAt: now, skippedCount: 0 });
+    await bindClasses(storage);
+    setSub('student-b');
+    expect(await build().sync(true, true)).toMatchObject({ ok: false, code: 'REFRESH_FOR_ACCOUNT' });
+    setSub('student-a');
+    vi.setSystemTime(new Date(Date.parse(now) + 15 * 60_000 + 1));
+    expect(await build().sync(true, true)).toMatchObject({ ok: false, code: 'STALE_CLASSES' });
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/calendar/v3/'))).toBe(false);
+  });
+
+  it('handles 409 only when the private fingerprint matches and persists partial success', async () => {
+    vi.setSystemTime(new Date(now));
+    const { auth, storage, build, fetchMock } = setup();
+    await auth.connect();
+    const second = { ...item, classNumber: '6', startTime: '2026-12-08T18:00:00-05:00', endTime: '2026-12-08T19:30:00-05:00' };
+    const past = { ...item, startTime: '2026-12-06T18:00:00-05:00', endTime: '2026-12-06T19:30:00-05:00' };
+    await storage.saveSuccess({ success: true, classes: [item, second, past], fetchedAt: now, skippedCount: 0 });
+    await bindClasses(storage);
+    const firstId = (await mapCalendarEvent(item)).id;
+    const original = fetchMock.getMockImplementation();
+    fetchMock.mockImplementation(async (url, init) => {
+      if (String(url).includes('/events') && init?.method === 'POST') return json({ error: {} }, 409);
+      if (String(url).includes('/events/') && init?.method === 'GET') {
+        const id = String(url).split('/').pop();
+        return json({ id, extendedProperties: { private: { managedBy: 'smart-calendar-sync', source: 'schoolpack', fingerprint: firstId } } });
+      }
+      return original!(url, init);
+    });
+    expect(await build().sync(true, true)).toMatchObject({ ok: true, result: { alreadyExists: 1, failed: 1, skipped: 1, nextClass: 'alreadyExists' } });
+    expect((await build().status()).lastResult).toMatchObject({ alreadyExists: 1, failed: 1 });
+    expect((await build().status()).lastSuccessfulResult).toBeNull();
+  });
+
+  it('renews a rejected token once and verifies the subject with each token', async () => {
+    vi.setSystemTime(new Date(now));
+    const { auth, storage, build, fetchMock, identity } = setup();
+    await auth.connect();
+    await storage.saveSuccess({ success: true, classes: [item], fetchedAt: now, skippedCount: 0 });
+    await bindClasses(storage);
+    const original = fetchMock.getMockImplementation();
+    let rejected = false;
+    fetchMock.mockImplementation(async (url, init) => {
+      if (!rejected && String(url).endsWith('/calendars')) {
+        rejected = true;
+        return json({ error: {} }, 401);
+      }
+      return original!(url, init);
+    });
+    expect(await build().sync(true, true)).toMatchObject({ ok: true });
+    expect(identity.removeCachedAuthToken).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares concurrent synchronization and calendar creation', async () => {
+    vi.setSystemTime(new Date(now));
+    const { auth, storage, build, fetchMock } = setup();
+    await auth.connect();
+    await storage.saveSuccess({ success: true, classes: [item], fetchedAt: now, skippedCount: 0 });
+    await bindClasses(storage);
+    const sync = build();
+    const [one, two] = await Promise.all([sync.sync(true, true), sync.sync(true, true)]);
+    expect(one).toEqual(two);
+    expect(fetchMock.mock.calls.filter(([url, init]) => String(url).endsWith('/calendars') && init?.method === 'POST')).toHaveLength(1);
+    expect(fetchMock.mock.calls.filter(([url, init]) => String(url).includes('/events') && init?.method === 'POST')).toHaveLength(1);
+  });
+
+  it('does not replace an inaccessible stored calendar', async () => {
+    vi.setSystemTime(new Date(now));
+    const { auth, storage, build, fetchMock } = setup();
+    await auth.connect();
+    await storage.saveSuccess({ success: true, classes: [item], fetchedAt: now, skippedCount: 0 });
+    await bindClasses(storage);
+    await storage.saveCalendarAccount('student-a', {
+      calendar: { id: 'existing/id', summary: 'Test' }, creationPending: false,
+      lastResult: null, lastSuccessfulResult: null,
+    });
+
+    const original = fetchMock.getMockImplementation();
+    fetchMock.mockImplementation(async (url, init) => {
+      if (String(url).includes('/calendars/existing%2Fid')) return json({ error: {} }, 404);
+      return original!(url, init);
+    });
+    expect(await build().sync(true, true)).toMatchObject({ ok: false, code: 'HTTP_404' });
+    expect(fetchMock.mock.calls.filter(([url, init]) => String(url).endsWith('/calendars') && init?.method === 'POST')).toHaveLength(0);
+  });
+
+  it('rejects a calendar whose account no longer has owner access', async () => {
+    vi.setSystemTime(new Date(now));
+    const { auth, storage, build, fetchMock } = setup();
+    await auth.connect();
+    await storage.saveSuccess({ success: true, classes: [item], fetchedAt: now, skippedCount: 0 });
+    await bindClasses(storage);
+    await build().sync(true, true);
+    const original = fetchMock.getMockImplementation();
+    fetchMock.mockImplementation(async (url, init) => {
+      if (String(url).includes('/users/me/calendarList/')) return json({ id: 'calendar@group.calendar.google.com', accessRole: 'writer' });
+      return original!(url, init);
+    });
+    expect(await build().sync(false, true)).toMatchObject({ ok: false, code: 'CALENDAR_NOT_OWNED' });
+    expect(fetchMock.mock.calls.filter(([url, init]) => String(url).includes('/events') && init?.method === 'POST')).toHaveLength(1);
+  });
+
+  it('requires confirmation if a previously stored calendar loses its identifier', async () => {
+    vi.setSystemTime(new Date(now));
+    const { auth, area, storage, build, fetchMock } = setup();
+    await auth.connect();
+    await storage.saveSuccess({ success: true, classes: [item], fetchedAt: now, skippedCount: 0 });
+    await bindClasses(storage);
+    area.data['googleCalendarAccount:student-a'] = {
+      calendar: { summary: 'SMART – English Classes' }, creationPending: false,
+      lastResult: null, lastSuccessfulResult: null,
+    };
+    expect(await build().sync(false, true)).toMatchObject({ ok: false, code: 'CONFIRM_CREATION' });
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/calendar/v3/'))).toBe(false);
+  });
+
+  it('refuses to address the primary calendar', async () => {
+    const { auth, storage, fetchMock } = setup();
+    await auth.connect();
+    const calendar = new GoogleCalendarService(auth, storage);
+    await expect(calendar.getCalendar('student-a', 'primary')).rejects.toMatchObject({ code: 'INVALID_CALENDAR' });
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/calendar/v3/'))).toBe(false);
+  });
+
+  it('retries a transient quota error for an idempotent event', async () => {
+    vi.setSystemTime(new Date(now));
+    const { auth, storage, build, fetchMock } = setup();
+    await auth.connect();
+    await storage.saveSuccess({ success: true, classes: [item], fetchedAt: now, skippedCount: 0 });
+    await bindClasses(storage);
+    const original = fetchMock.getMockImplementation();
+    let first = true;
+    fetchMock.mockImplementation(async (url, init) => {
+      if (String(url).includes('/events') && init?.method === 'POST' && first) {
+        first = false;
+        return json({ error: { errors: [{ reason: 'userRateLimitExceeded' }] } }, 403);
+      }
+      return original!(url, init);
+    });
+    expect(await build().sync(true, true)).toMatchObject({ ok: true, result: { created: 1 } });
+    expect(fetchMock.mock.calls.filter(([url, init]) => String(url).includes('/events') && init?.method === 'POST')).toHaveLength(2);
+  });
+
+  it('does not report a later valid class as the next class when the first is invalid', async () => {
+    vi.setSystemTime(new Date(now));
+    const { auth, storage, build } = setup();
+    await auth.connect();
+    const invalid = { ...item, campus: null };
+    const later = { ...item, startTime: '2026-12-08T18:00:00-05:00', endTime: '2026-12-08T19:30:00-05:00' };
+    await storage.saveSuccess({ success: true, classes: [invalid, later], fetchedAt: now, skippedCount: 0 });
+    await bindClasses(storage);
+    expect(await build().sync(true, true)).toMatchObject({ ok: true, result: { created: 1, skipped: 1, nextClass: 'failed' } });
+  });
+
+  it('blocks synchronization if UserInfo or the reported scopes cannot establish identity', async () => {
+    vi.setSystemTime(new Date(now));
+    const { auth, storage, build, identity, fetchMock } = setup();
+    await auth.connect();
+    await storage.saveSuccess({ success: true, classes: [item], fetchedAt: now, skippedCount: 0 });
+    await bindClasses(storage);
+    fetchMock.mockImplementation(async () => json({}));
+    expect(await build().sync(true, true)).toMatchObject({ ok: false, message: expect.stringContaining('identidad') });
+    identity.getAuthToken.mockResolvedValue({ token: 'test-token', grantedScopes: [GOOGLE_CALENDAR_SCOPE] });
+    expect(await build().sync(true, true)).toMatchObject({ ok: false, message: expect.stringContaining('permiso') });
+  });
+
+  it('does not disclose the previous account result if the account changes during synchronization', async () => {
+    vi.setSystemTime(new Date(now));
+    const { auth, storage, build, fetchMock, setSub } = setup();
+    await auth.connect();
+    await storage.saveSuccess({ success: true, classes: [item], fetchedAt: now, skippedCount: 0 });
+    await bindClasses(storage);
+    const original = fetchMock.getMockImplementation();
+    fetchMock.mockImplementation(async (url, init) => {
+      const response = await original!(url, init);
+      if (String(url).includes('/events') && init?.method === 'POST') setSub('student-b');
+      return response;
+    });
+    expect(await build().sync(true, true)).toMatchObject({ ok: false, code: 'ACCOUNT_CHANGED' });
+    expect((await build().status()).lastResult).toBeNull();
+    expect((await storage.getCalendarAccount('student-a'))?.lastResult).toMatchObject({ created: 1 });
+  });
+
+  it('renews a token rejected by UserInfo and never stores it', async () => {
+    const { auth, area, fetchMock, identity } = setup();
+    await auth.connect();
+    const original = fetchMock.getMockImplementation();
+    let first = true;
+    fetchMock.mockImplementation(async (url, init) => {
+      if (String(url).includes('/userinfo') && first) {
+        first = false;
+        return json({}, 401);
+      }
+      return original!(url, init);
+    });
+    expect((await auth.getIdentityContext()).sub).toBe('student-a');
+    expect(identity.removeCachedAuthToken).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(area.data)).not.toContain('test-token');
+  });
+
+  it('accepts synchronization messages only from the popup', async () => {
+    const { auth, storage, build } = setup();
+    const handler = createBackgroundHandler({
+      storage, googleAuth: auth, calendarSync: build(),
+      tabs: { query: async () => [], sendMessage: async () => undefined },
+      extensionId: 'ext', extensionBaseUrl: 'chrome-extension://ext/',
+    });
+    const message = { type: 'SYNC_GOOGLE_CALENDAR', confirmCreation: false, confirmStudent: false };
+    expect(handler(message, { id: 'other', url: 'chrome-extension://ext/index.html' })).toBeUndefined();
+    expect(handler(message, { id: 'ext', tab: { id: 1 }, url: 'chrome-extension://ext/index.html' })).toBeUndefined();
+    expect(handler(message, { id: 'ext', url: 'chrome-extension://ext/other.html' })).toBeUndefined();
+    expect(handler({ ...message, confirmStudent: 'yes' }, { id: 'ext', url: 'chrome-extension://ext/index.html' })).toBeUndefined();
+  });
+
+  it('associates a manual SchoolPack refresh only if the verified account is unchanged', async () => {
+    vi.setSystemTime(new Date(now));
+    const { auth, storage, build, setSub } = setup();
+    await auth.connect();
+    let changeAccount = false;
+    const handler = createBackgroundHandler({
+      storage, googleAuth: auth, calendarSync: build(),
+      tabs: {
+        query: async () => [{ id: 1, url: 'https://schoolpack.smart.edu.co/idiomas/home' }],
+        sendMessage: async () => {
+          if (changeAccount) setSub('student-b');
+          return { success: true, classes: [item], fetchedAt: now, skippedCount: 0 };
+        },
+      },
+      extensionId: 'ext', extensionBaseUrl: 'chrome-extension://ext/',
+    });
+    const popup = { id: 'ext', url: 'chrome-extension://ext/index.html' };
+    await handler({ type: 'GET_SMART_CLASSES' }, popup);
+    expect(await storage.classesBelongTo('student-a', now)).toBe(true);
+    changeAccount = true;
+    await handler({ type: 'GET_SMART_CLASSES' }, popup);
+    expect(await storage.classesBelongTo('student-b', now)).toBe(false);
+  });
+});

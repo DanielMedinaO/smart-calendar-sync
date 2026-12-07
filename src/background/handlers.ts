@@ -3,6 +3,9 @@ import {
   isConnectGoogleMessage,
   isDisconnectGoogleMessage,
   isGetGoogleAuthStatusMessage,
+  isSyncGoogleCalendarMessage,
+  isGetGoogleCalendarStatusMessage,
+  isGetLastSyncResultMessage,
   isGetCachedSmartClassesMessage,
   isGetSmartClassesMessage,
   isSmartFetchCompletedMessage,
@@ -16,10 +19,13 @@ import { SMART_ORIGIN } from '../services/smart-constants';
 import { isSmartTabUrl, requestSmartClassesFromTabs, type TabsApi } from '../services/smart-tabs.service';
 import type { StorageService } from '../services/storage.service';
 import type { GoogleAuthService } from '../services/google-auth.service';
+import type { GoogleCalendarSyncService } from '../services/google-calendar-sync.service';
+import { logger } from '../utils/logger';
 
 export interface BackgroundDeps {
   storage: StorageService;
   googleAuth: GoogleAuthService;
+  calendarSync?: GoogleCalendarSyncService;
   tabs: TabsApi;
   extensionId: string;
   /** `chrome.runtime.getURL('')`: prefix of every page of this extension. */
@@ -82,8 +88,25 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
       } catch {
         // Continue: the query itself does not depend on the marker.
       }
+      let owner: string | undefined;
+      try {
+        const state = await deps.googleAuth.getConnectionStatus();
+        if (state.status === 'CONNECTED') owner = (await deps.googleAuth.getIdentityContext()).sub;
+      } catch {
+        logger.warn('No se pudo asociar la consulta de SchoolPack con una cuenta de Google.');
+      }
       const response = await requestSmartClassesFromTabs(tabs);
       await persist(response);
+      if (response.success && owner) {
+        try {
+          const current = await deps.googleAuth.getIdentityContext();
+          if (current.sub === owner && (await storage.getData())?.fetchedAt === response.fetchedAt) {
+            await storage.saveClassOwner(owner, response.fetchedAt, response.classes);
+          }
+        } catch {
+          logger.warn('No se pudo verificar la cuenta de Google tras la consulta de SchoolPack.');
+        }
+      }
       return response;
     })().finally(() => {
       manualFetch = undefined;
@@ -124,6 +147,15 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
     }
     if (isGetGoogleAuthStatusMessage(message)) {
       return fromPopup(sender) ? deps.googleAuth.getConnectionStatus() : undefined;
+    }
+    if (isSyncGoogleCalendarMessage(message)) {
+      return fromPopup(sender) && deps.calendarSync ? deps.calendarSync.sync(message.confirmCreation, message.confirmStudent) : undefined;
+    }
+    if (isGetGoogleCalendarStatusMessage(message) || isGetLastSyncResultMessage(message)) {
+      return fromPopup(sender) && deps.calendarSync
+        ? deps.calendarSync.status().then((status) => isGetLastSyncResultMessage(message)
+          ? { result: status.lastResult, error: status.error } : status)
+        : undefined;
     }
 
     if (isGetSmartClassesMessage(message)) {
