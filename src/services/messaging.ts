@@ -14,8 +14,8 @@ export interface MessageSender {
 }
 
 const DEFAULT_TIMEOUT_MS = 3000;
-/** Above the content script's 15 s fetch timeout plus the background's tab margin. */
-const SMART_CLASSES_TIMEOUT_MS = 25_000;
+/** Above the background's per-tab wait (initialization + query + closing). */
+const SMART_CLASSES_TIMEOUT_MS = 55_000;
 
 /** Sends PING to the background service worker and resolves with its PONG. */
 export async function sendPing(

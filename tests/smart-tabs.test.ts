@@ -87,6 +87,17 @@ describe('requestSmartClassesFromTabs', () => {
     expect(response).toMatchObject({ success: false, errorCode: 'CONTENT_SCRIPT_UNAVAILABLE' });
   });
 
+  it('asks for the main page when no SchoolPack tab can host the content script', async () => {
+    const send = vi.fn(async () => {
+      throw new Error('Receiving end does not exist.');
+    });
+    const response = await requestSmartClassesFromTabs(
+      api([{ id: 1, url: 'https://schoolpack.smart.edu.co/login.aspx' }], send),
+      now,
+    );
+    expect(response).toMatchObject({ success: false, errorCode: 'SMART_PAGE_REQUIRED' });
+  });
+
   it('ignores malformed answers from a tab', async () => {
     const send = vi.fn(async () => ({ success: 'maybe' }));
     const response = await requestSmartClassesFromTabs(

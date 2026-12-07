@@ -7,8 +7,11 @@ import {
 import type { SmartErrorCode } from '../models/smart-errors';
 import { SMART_ORIGIN } from './smart-constants';
 
-/** Content script gives up after 15 s (fetch timeout); leave some margin for parsing. */
-const TAB_RESPONSE_TIMEOUT_MS = 20_000;
+/**
+ * Content script worst case: schedule initialization (15 s) + query (15 s) + closing the
+ * schedule (3 s). Leave some margin for parsing.
+ */
+const TAB_RESPONSE_TIMEOUT_MS = 40_000;
 const SMART_HOST = new URL(SMART_ORIGIN).hostname;
 const SMART_URL_PATTERN = `${SMART_ORIGIN}/*`;
 const CONTENT_SCRIPT_PATH_PREFIX = '/idiomas/';
@@ -53,6 +56,13 @@ export function prioritizeSmartTabs(tabs: readonly TabLike[]): number[] {
     .map(({ tab }) => tab.id as number);
 }
 
+function hasContentScriptPage(tabs: readonly TabLike[]): boolean {
+  return tabs.some(
+    (tab) =>
+      isSmartTabUrl(tab.url) && new URL(tab.url as string).pathname.startsWith(CONTENT_SCRIPT_PATH_PREFIX),
+  );
+}
+
 function failure(
   errorCode: SmartErrorCode,
   errorMessage: string,
@@ -78,8 +88,10 @@ export async function requestSmartClassesFromTabs(
   now: () => Date = () => new Date(),
 ): Promise<SmartClassesResponse> {
   let candidates: number[];
+  let tabList: TabLike[];
   try {
-    candidates = prioritizeSmartTabs(await tabs.query({ url: [SMART_URL_PATTERN] }));
+    tabList = await tabs.query({ url: [SMART_URL_PATTERN] });
+    candidates = prioritizeSmartTabs(tabList);
   } catch {
     return failure('UNKNOWN', 'No fue posible buscar las pestañas de SchoolPack.', now);
   }
@@ -99,6 +111,15 @@ export async function requestSmartClassesFromTabs(
     } catch {
       // No receiver (script missing or orphaned after an update): try the next tab.
     }
+  }
+
+  // No content script runs outside /idiomas/: the user must open the SchoolPack main page.
+  if (!hasContentScriptPage(tabList)) {
+    return failure(
+      'SMART_PAGE_REQUIRED',
+      'Abre la página principal de SchoolPack (donde aparece el botón Horario) y vuelve a intentarlo.',
+      now,
+    );
   }
 
   return failure(

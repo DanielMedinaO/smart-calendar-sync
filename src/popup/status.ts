@@ -35,6 +35,7 @@ export function describeSmartStatus(response: SmartClassesResponse): SmartStatus
         offerPortal: true,
       };
     case 'SESSION_EXPIRED':
+    case 'AUTHENTICATION_REQUIRED':
       return {
         state: 'error',
         label: 'Sesión expirada',
@@ -42,6 +43,12 @@ export function describeSmartStatus(response: SmartClassesResponse): SmartStatus
           'Tu sesión de SMART expiró. Inicia sesión nuevamente en SchoolPack y pulsa «Actualizar clases».',
         offerPortal: true,
       };
+    case 'SMART_PAGE_REQUIRED':
+      return { state: 'pending', label: 'Página incorrecta', notice: response.errorMessage, offerPortal: true };
+    case 'SCHEDULE_BUTTON_NOT_FOUND':
+      return { state: 'error', label: 'Horario no disponible', notice: response.errorMessage, offerPortal: false };
+    case 'SCHEDULE_INITIALIZATION_TIMEOUT':
+      return { state: 'error', label: 'Tiempo agotado', notice: response.errorMessage, offerPortal: false };
     case 'SECURITY_CHALLENGE':
     case 'UNEXPECTED_REDIRECT':
       return { state: 'error', label: 'Acción requerida', notice: response.errorMessage, offerPortal: true };

@@ -4,6 +4,14 @@ export const SMART_ERROR_CODES = [
   /** A SchoolPack tab exists but has no (live) content script: the tab must be reloaded. */
   'CONTENT_SCRIPT_UNAVAILABLE',
   'SESSION_EXPIRED',
+  /** The SchoolPack page itself is asking the user to log in. */
+  'AUTHENTICATION_REQUIRED',
+  /** The tab is on SchoolPack but not on the page that hosts the schedule. */
+  'SMART_PAGE_REQUIRED',
+  /** The "Horario" button is missing or disabled. */
+  'SCHEDULE_BUTTON_NOT_FOUND',
+  /** The schedule did not finish initializing in time. */
+  'SCHEDULE_INITIALIZATION_TIMEOUT',
   /** Cloudflare or another security layer answered instead of the scheduler. */
   'SECURITY_CHALLENGE',
   'UNEXPECTED_REDIRECT',

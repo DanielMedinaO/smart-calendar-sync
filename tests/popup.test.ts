@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
+import type { SmartErrorCode } from '../src/models/smart-errors';
 import type { SmartClass } from '../src/models/smart-class.model';
 import { renderClass } from '../src/popup/render';
 import { describeSmartStatus } from '../src/popup/status';
@@ -41,13 +42,20 @@ describe('renderClass', () => {
 });
 
 describe('describeSmartStatus', () => {
-  const failure = (errorCode: 'NO_SMART_TAB' | 'SESSION_EXPIRED' | 'NETWORK_ERROR') =>
+  const failure = (errorCode: SmartErrorCode) =>
     describeSmartStatus({ success: false, errorCode, errorMessage: 'msg', fetchedAt: 'x' });
 
   it('offers the portal when there is no tab or the session expired', () => {
     expect(failure('NO_SMART_TAB').offerPortal).toBe(true);
     expect(failure('SESSION_EXPIRED')).toMatchObject({ state: 'error', offerPortal: true });
     expect(failure('NETWORK_ERROR')).toMatchObject({ state: 'error', offerPortal: false, notice: 'msg' });
+  });
+
+  it('maps initialization failures to actionable states, never to "no classes"', () => {
+    expect(failure('AUTHENTICATION_REQUIRED')).toMatchObject({ state: 'error', offerPortal: true });
+    expect(failure('SMART_PAGE_REQUIRED')).toMatchObject({ label: 'Página incorrecta', offerPortal: true });
+    expect(failure('SCHEDULE_BUTTON_NOT_FOUND')).toMatchObject({ state: 'error', notice: 'msg' });
+    expect(failure('SCHEDULE_INITIALIZATION_TIMEOUT')).toMatchObject({ state: 'error', notice: 'msg' });
   });
 
   it('reports a connected state on success', () => {

@@ -4,6 +4,7 @@ import {
   MESSAGE_PING,
   MESSAGE_PONG,
   isSmartClassesResponse,
+  isSmartStatusMessage,
 } from '../src/models/messages';
 import { handleMessage } from '../src/services/messageHandler';
 import { requestSmartClasses, sendPing, type MessageSender } from '../src/services/messaging';
@@ -74,5 +75,14 @@ describe('isSmartClassesResponse', () => {
     expect(isSmartClassesResponse({ ...{ success: false, errorMessage: 'x', fetchedAt: 'y' }, errorCode: 'NOPE' })).toBe(false);
     expect(isSmartClassesResponse({ success: true, classes: [{}], fetchedAt: 'y', skippedCount: 0 })).toBe(false);
     expect(isSmartClassesResponse(null)).toBe(false);
+  });
+});
+
+describe('isSmartStatusMessage', () => {
+  it('accepts only known progress statuses', () => {
+    expect(isSmartStatusMessage({ type: 'SMART_STATUS', status: 'INITIALIZING_SCHEDULE' })).toBe(true);
+    expect(isSmartStatusMessage({ type: 'SMART_STATUS', status: 'SCHEDULE_READY' })).toBe(true);
+    expect(isSmartStatusMessage({ type: 'SMART_STATUS', status: 'AUTHENTICATION_REQUIRED' })).toBe(false);
+    expect(isSmartStatusMessage({ type: 'OTHER', status: 'SCHEDULE_READY' })).toBe(false);
   });
 });

@@ -1,8 +1,9 @@
 import './popup.css';
-import type { SmartClassesResponse } from '../models/messages';
+import { isSmartStatusMessage, type SmartClassesResponse } from '../models/messages';
 import type { SmartClass } from '../models/smart-class.model';
 import { requestSmartClasses, sendPing } from '../services/messaging';
 import { SMART_PORTAL_URL } from '../services/smart-constants';
+import { isSmartTabUrl } from '../services/smart-tabs.service';
 import { selectUpcoming } from '../utils/class-utils';
 import { formatDateTime } from '../utils/format';
 import { renderClassList, renderMessage, renderNextClass } from './render';
@@ -67,7 +68,8 @@ function setNotice(text: string | null, offerPortal: boolean): void {
   ui.openPortal.hidden = !offerPortal;
 }
 
-function renderClasses(): void {
+/** `fresh`: the latest query succeeded, so an empty upcoming list is a real result. */
+function renderClasses(fresh: boolean): void {
   ui.lastUpdated.hidden = !lastSuccess;
   if (!lastSuccess) {
     ui.upcoming.hidden = true;
@@ -79,7 +81,10 @@ function renderClasses(): void {
   // Re-evaluated on every render so "upcoming" reflects the current instant.
   const [next, ...others] = selectUpcoming(lastSuccess.classes, new Date());
   if (!next) {
-    renderMessage(ui.nextClass, 'No hay clases próximas disponibles este mes.');
+    renderMessage(
+      ui.nextClass,
+      fresh ? 'No hay clases próximas disponibles este mes.' : 'Aún no hay información de clases.',
+    );
     ui.upcoming.hidden = true;
     return;
   }
@@ -98,7 +103,7 @@ function applyResponse(response: SmartClassesResponse): void {
   if (response.success) {
     lastSuccess = { classes: response.classes, fetchedAt: response.fetchedAt };
   }
-  renderClasses();
+  renderClasses(response.success);
   if (!response.success && !lastSuccess) {
     renderMessage(ui.nextClass, 'Aún no hay información de clases.');
   }
@@ -111,6 +116,7 @@ function setLoading(value: boolean): void {
   ui.refreshLabel.textContent = value ? 'Consultando…' : 'Actualizar clases';
   if (value) {
     setStatus('loading', 'Consultando…');
+    setNotice(null, false);
     if (!lastSuccess) renderMessage(ui.nextClass, 'Consultando clases…');
   }
 }
@@ -128,6 +134,20 @@ async function loadClasses(): Promise<void> {
     setLoading(false);
   }
 }
+
+// Progress reported by the SchoolPack content script while a query is running.
+chrome.runtime.onMessage.addListener((message: unknown, sender) => {
+  if (sender.id !== chrome.runtime.id || !isSmartStatusMessage(message)) return;
+  if (!loading || !isSmartTabUrl(sender.tab?.url)) return;
+
+  if (message.status === 'INITIALIZING_SCHEDULE') {
+    setStatus('loading', 'Inicializando…');
+    setNotice('Inicializando calendario de SMART...', false);
+  } else {
+    setStatus('loading', 'Consultando…');
+    setNotice(null, false);
+  }
+});
 
 ui.refresh.addEventListener('click', () => void loadClasses());
 ui.openPortal.addEventListener('click', () => {

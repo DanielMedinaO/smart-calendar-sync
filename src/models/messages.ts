@@ -1,3 +1,4 @@
+import { SCHEDULE_PROGRESS_STATUSES, type ScheduleProgressStatus } from './schoolpack-status';
 import type { SmartClass } from './smart-class.model';
 import { isSmartErrorCode, type SmartErrorCode } from './smart-errors';
 
@@ -5,6 +6,7 @@ export const MESSAGE_PING = 'PING';
 export const MESSAGE_PONG = 'PONG';
 export const MESSAGE_GET_SMART_CLASSES = 'GET_SMART_CLASSES';
 export const MESSAGE_FETCH_SMART_CLASSES = 'FETCH_SMART_CLASSES';
+export const MESSAGE_SMART_STATUS = 'SMART_STATUS';
 
 export interface PingMessage {
   type: typeof MESSAGE_PING;
@@ -26,9 +28,23 @@ export interface FetchSmartClassesMessage {
   type: typeof MESSAGE_FETCH_SMART_CLASSES;
 }
 
+/**
+ * Content script -> extension pages (popup): progress of the schedule initialization.
+ * Fire-and-forget; nobody answers it.
+ */
+export interface SmartStatusMessage {
+  type: typeof MESSAGE_SMART_STATUS;
+  status: ScheduleProgressStatus;
+}
+
+export type ContentToExtensionMessage = SmartStatusMessage;
+
 export type PopupToBackgroundMessage = PingMessage | GetSmartClassesMessage;
 export type BackgroundToContentMessage = FetchSmartClassesMessage;
-export type ExtensionMessage = PopupToBackgroundMessage | BackgroundToContentMessage;
+export type ExtensionMessage =
+  | PopupToBackgroundMessage
+  | BackgroundToContentMessage
+  | ContentToExtensionMessage;
 
 export interface SmartClassesSuccess {
   success: true;
@@ -71,6 +87,15 @@ export function isGetSmartClassesMessage(value: unknown): value is GetSmartClass
 
 export function isFetchSmartClassesMessage(value: unknown): value is FetchSmartClassesMessage {
   return hasType(value) && value.type === MESSAGE_FETCH_SMART_CLASSES;
+}
+
+export function isSmartStatusMessage(value: unknown): value is SmartStatusMessage {
+  return (
+    hasType(value) &&
+    value.type === MESSAGE_SMART_STATUS &&
+    'status' in value &&
+    (SCHEDULE_PROGRESS_STATUSES as readonly unknown[]).includes(value.status)
+  );
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
