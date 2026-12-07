@@ -163,6 +163,53 @@ src/utils/             Parser XML, utilidades DOM (esperas con observadores), fe
 tests/                 Pruebas unitarias (fixtures sintéticos en tests/fixtures/)
 ```
 
+## Configuración OAuth 2.0 con Google (Fase 3.3)
+
+Estado: `manifest.json` ya incluye `identity`, `https://www.googleapis.com/*` y `oauth2` (Client ID + scope `https://www.googleapis.com/auth/calendar.app.created`). Todavía **no** existe `GoogleAuthService` ni `GoogleCalendarService`; la versión se mantiene en 0.2.2 hasta completar la integración.
+
+### 1. Crear el proyecto en Google Cloud
+1. Entra en <https://console.cloud.google.com/> y crea un proyecto (aquí: `smart-academy-calendar-sync`).
+
+### 2. Habilitar Google Calendar API
+1. *APIs y servicios → Biblioteca* → «Google Calendar API» → **Habilitar**.
+
+### 3. Configurar Google Auth Platform
+1. *Google Auth Platform → Branding / Audience*: Audience **External**, estado **Testing**.
+2. Añade tu cuenta como **usuario de prueba** (en Testing solo ellos pueden autorizar).
+3. *Data Access*: añade el scope `https://www.googleapis.com/auth/calendar.app.created` (permite crear y gestionar únicamente calendarios creados por la propia app).
+
+### 4. Crear el OAuth Client ID (tipo Chrome Extension)
+1. *Clients → Create client → Chrome extension*.
+2. En **Item ID** escribe el ID de la extensión (`chrome://extensions`, modo desarrollador).
+3. Copia el Client ID (`…apps.googleusercontent.com`).
+
+### 5. Configurar `public/manifest.json`
+```json
+"permissions": ["storage", "identity"],
+"host_permissions": ["https://schoolpack.smart.edu.co/*", "https://www.googleapis.com/*"],
+"oauth2": {
+  "client_id": "<TU_CLIENT_ID>.apps.googleusercontent.com",
+  "scopes": ["https://www.googleapis.com/auth/calendar.app.created"]
+}
+```
+El Client ID **no es un secreto**. No se incluyen Client Secret, API Key ni Service Accounts, y no se almacenan Access Tokens.
+
+### Relación Extension ID ↔ OAuth Client ID
+El Client ID de tipo Chrome Extension queda **vinculado al Extension ID** indicado al crearlo; Google rechaza la autorización si la extensión que la solicita tiene otro ID. Una extensión cargada sin empaquetar recibe un ID derivado de su ruta, que cambia entre equipos. Para tener un ID estable en desarrollo, fija la clave pública con el campo `key` del manifest (no se commitea la clave privada) o usa siempre la misma carpeta. En producción el ID lo asigna Chrome Web Store.
+
+### Desarrollo y producción
+Cada ambiente tiene su propio Extension ID y, por tanto, su propio Client ID:
+
+| Ambiente | Extension ID | Client ID |
+| --- | --- | --- |
+| Desarrollo (sin empaquetar, `key` fijo) | ID derivado de `key` | Client ID de desarrollo |
+| Producción (Chrome Web Store) | ID asignado por la tienda | Client ID de producción |
+
+Actualmente el manifest usa un único Client ID. Cuando se publique, se sustituirá `oauth2.client_id` por el de producción (o se generará el manifest por modo de Vite); el resto de la configuración es idéntica.
+
+### ¿Por qué los usuarios finales no crean proyectos en Google Cloud?
+El proyecto y el Client ID pertenecen al desarrollador y solo identifican **la aplicación**. El usuario únicamente ve la pantalla de consentimiento de Google y autoriza su propia cuenta; sus datos nunca pasan por el proyecto. Mientras el estado sea *Testing*, solo los usuarios de prueba pueden autorizar; para uso general habrá que publicar la app (y verificarla si Google lo exige).
+
 ## Build
 
 `npm run build` ejecuta dos compilaciones de Vite con la misma configuración (`vite.config.ts`):
@@ -172,7 +219,7 @@ tests/                 Pruebas unitarias (fixtures sintéticos en tests/fixtures
 
 ## Seguridad y permisos
 
-- Los permisos no cambian en 0.2.2. Permisos: `storage` (caché local de clases) y `host_permissions` únicamente para `https://schoolpack.smart.edu.co/*` (necesario para localizar pestañas con `chrome.tabs.query`). No se piden `cookies`, `tabs` ni acceso a todos los sitios.
+- Permisos: `storage` (caché local de clases), `identity` (reservado para OAuth con Google; aún no se usa en código) y `host_permissions` para `https://schoolpack.smart.edu.co/*` (localizar pestañas con `chrome.tabs.query`) y `https://www.googleapis.com/*` (futura Google Calendar API). No se piden `cookies`, `tabs` ni acceso a todos los sitios.
 - El content script solo se inyecta en `https://schoolpack.smart.edu.co/idiomas/*`, solo en el frame principal, y solo responde a mensajes de este background.
 - Los mensajes no admiten URLs: el endpoint es una constante. El único clic que realiza la extensión es sobre el botón Horario (y, cuando se configure, sobre el cierre de ese mismo calendario); no reserva, cancela ni modifica clases.
 - No se leen cookies ni tokens, no se almacenan contraseñas; las clases se guardan solo en `chrome.storage.local` (sin `notes` ni XML) y se pueden borrar desde el popup; no se imprimen respuestas XML, no se envían datos a servicios externos, no se cargan scripts remotos y no hay consultas periódicas (solo una recuperación por carga de página).

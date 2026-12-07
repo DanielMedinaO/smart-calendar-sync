@@ -27,6 +27,18 @@
       "run_at": "document_idle"
     }
   ],
-  "permissions": ["storage"],
-  "host_permissions": ["https://schoolpack.smart.edu.co/*"]
+  "permissions": [
+    "storage",
+    "identity"
+  ],
+  "host_permissions": [
+    "https://schoolpack.smart.edu.co/*",
+    "https://www.googleapis.com/*"
+  ],
+  "oauth2": {
+    "client_id": "222322867993-774u0h942fkoq0buuieugbel8mdv44dm.apps.googleusercontent.com",
+    "scopes": [
+      "https://www.googleapis.com/auth/calendar.app.created"
+    ]
+  }
 }
