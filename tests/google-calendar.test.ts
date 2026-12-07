@@ -76,6 +76,7 @@ function setup() {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 describe('CalendarEventMapper', () => {
@@ -107,7 +108,7 @@ describe('CalendarEventMapper', () => {
 });
 
 describe('Google Calendar sync', () => {
-  it('requires reconnection after two Calendar 401s, preserving the link and calendar across restart', async () => {
+  it('does not permanently block silent recovery after two Calendar 401s or a worker restart', async () => {
     vi.setSystemTime(new Date(now));
     const env = setup();
     await env.auth.connect();
@@ -126,14 +127,14 @@ describe('Google Calendar sync', () => {
       return { response, studentFingerprint: destination.studentFingerprint, verifyStudent: async () => true };
     };
     const sync = new GoogleCalendarSyncService(env.auth, new GoogleCalendarService(env.auth, env.storage), env.storage, env.linking);
-    expect(await sync.sync(false, false, refresh)).toMatchObject({ ok: false, code: 'AUTHORIZATION_REQUIRED' });
+    expect(await sync.sync(false, false, refresh)).toMatchObject({ ok: false, code: 'ERROR' });
     const restarted = new GoogleAuthService(env.identity, env.area);
-    expect(await restarted.getConnectionStatus()).toMatchObject({ status: 'AUTHORIZATION_REQUIRED' });
+    expect(await restarted.getConnectionStatus()).toMatchObject({ status: 'CONNECTED' });
     expect(await env.linking.get()).toEqual(destination);
     expect((await env.storage.getCalendarAccount('student-a'))?.calendar?.id).toBe('calendar@group.calendar.google.com');
     expect(env.identity.getAuthToken.mock.calls.filter(([details]) => details.interactive)).toHaveLength(1);
     env.fetchMock.mockImplementation(original);
-    expect(await restarted.connect()).toMatchObject({ status: 'CONNECTED', message: null });
+    expect(await restarted.getConnectionStatus()).toMatchObject({ status: 'CONNECTED', message: null });
     expect(await env.linking.get()).toEqual(destination);
   });
 
@@ -224,6 +225,68 @@ describe('Google Calendar sync', () => {
       expect((await env.storage.getData())?.classes).toHaveLength(1);
     });
 
+    it('silently refreshes a rejected token and completes automatic synchronization', async () => {
+      const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+      const env = await prepare();
+      let token = 'expired-token';
+      env.identity.getAuthToken.mockImplementation(async () => ({
+        token, grantedScopes: [GOOGLE_OPENID_SCOPE, GOOGLE_CALENDAR_SCOPE],
+      }));
+      env.identity.removeCachedAuthToken.mockImplementation(async () => { token = 'fresh-token'; });
+      const original = env.fetchMock.getMockImplementation()!;
+      let rejected = false;
+      env.fetchMock.mockImplementation(async (url, init) => {
+        if (!rejected && String(url).includes('/calendar/v3/calendars/')) {
+          rejected = true;
+          return json({}, 401);
+        }
+        return original(url, init);
+      });
+      expect(await env.report()).toEqual({ ok: true });
+      expect(env.writes()).toHaveLength(1);
+      expect(env.area.data['autoSyncResult:student-a']).toMatchObject({ result: { ok: true } });
+      expect(env.identity.removeCachedAuthToken).toHaveBeenCalledTimes(1);
+      expect(env.identity.removeCachedAuthToken).toHaveBeenCalledWith({ token: 'expired-token' });
+      expect(env.identity.clearAllCachedAuthTokens).not.toHaveBeenCalled();
+      expect(env.identity.getAuthToken.mock.calls.filter(([details]) => details.interactive)).toHaveLength(1);
+      const userInfoHeaders = env.fetchMock.mock.calls
+        .filter(([url]) => String(url).includes('/userinfo'))
+        .map(([, init]) => new Headers(init?.headers).get('Authorization'));
+      expect(userInfoHeaders).toContain('Bearer fresh-token');
+      expect(await env.linking.get()).toEqual(env.destination);
+      expect(JSON.stringify(info.mock.calls)).toContain('TOKEN_RECOVERY_SUCCEEDED');
+      expect(JSON.stringify(info.mock.calls)).not.toContain('expired-token');
+      expect(JSON.stringify(info.mock.calls)).not.toContain('fresh-token');
+    });
+
+    it('preserves the link, calendar and classes when consent is revoked, then resumes silently', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const env = await prepare();
+      let revoked = false;
+      env.identity.getAuthToken.mockImplementation(async () => {
+        if (revoked) throw new Error('interaction required');
+        return { token: 'test-token', grantedScopes: [GOOGLE_OPENID_SCOPE, GOOGLE_CALENDAR_SCOPE] };
+      });
+      env.identity.removeCachedAuthToken.mockImplementation(async () => { revoked = true; });
+      const original = env.fetchMock.getMockImplementation()!;
+      env.fetchMock.mockImplementation(async (url, init) =>
+        String(url).includes('/calendar/v3/') ? json({}, 401) : original(url, init));
+      expect(await env.report()).toEqual({ ok: true });
+      expect(env.area.data['autoSyncResult:student-a']).toMatchObject({ result: { ok: false, code: 'AUTHORIZATION_REQUIRED' } });
+      expect(await env.linking.get()).toEqual(env.destination);
+      expect((await env.storage.getCalendarAccount('student-a'))?.calendar?.id).toBe('calendar@group.calendar.google.com');
+      expect((await env.storage.getData())?.classes).toHaveLength(1);
+      expect(env.identity.clearAllCachedAuthTokens).not.toHaveBeenCalled();
+      expect(JSON.stringify(warn.mock.calls)).toContain('TOKEN_RECOVERY_FAILED');
+      expect(JSON.stringify(warn.mock.calls)).toContain('AUTHORIZATION_REQUIRED');
+      revoked = false;
+      env.fetchMock.mockImplementation(original);
+      await env.report();
+      expect(env.writes()).toHaveLength(1);
+      expect(env.area.data['autoSyncResult:student-a']).toMatchObject({ result: { ok: true } });
+      expect(env.identity.getAuthToken.mock.calls.filter(([details]) => details.interactive)).toHaveLength(1);
+    });
+
     it('synchronizes when storage returns the same class fields in a different order', async () => {
       const env = await prepare();
       const set = env.area.set;
@@ -256,6 +319,20 @@ describe('Google Calendar sync', () => {
       expect(env.sendMessage.mock.calls.filter(([, message]) => message.type === 'FETCH_SMART_CLASSES')).toHaveLength(1);
       expect(env.writes()).toHaveLength(1);
       expect(env.area.data['autoSyncResult:student-a']).toBeUndefined();
+    });
+
+    it('does not unlink when Google identity is temporarily unavailable during manual retrieval', async () => {
+      const env = await prepare();
+      let calls = 0;
+      env.identity.getAuthToken.mockImplementation(async () => {
+        if (++calls === 2) throw new Error('interaction required');
+        return { token: 'test-token', grantedScopes: [GOOGLE_OPENID_SCOPE, GOOGLE_CALENDAR_SCOPE] };
+      });
+      expect(await env.handler({ type: 'SYNC_GOOGLE_CALENDAR', confirmCreation: false, confirmDestination: false }, popup))
+        .toMatchObject({ ok: false, code: 'GOOGLE_IDENTITY_UNAVAILABLE' });
+      expect(await env.linking.get()).toEqual(env.destination);
+      expect((await env.storage.getData())?.classes).toHaveLength(1);
+      expect((await env.storage.getCalendarAccount('student-a'))?.calendar?.id).toBe('calendar@group.calendar.google.com');
     });
 
     it('does not sync after a persistence error', async () => {
@@ -476,6 +553,63 @@ describe('Google Calendar sync', () => {
     });
     expect(await build().sync(true, true)).toMatchObject({ ok: true });
     expect(identity.removeCachedAuthToken).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry a rejected Calendar request for a different recovered account', async () => {
+    const env = setup();
+    await env.auth.connect();
+    env.identity.removeCachedAuthToken.mockImplementation(async () => { env.setSub('student-b'); });
+    const original = env.fetchMock.getMockImplementation()!;
+    env.fetchMock.mockImplementation(async (url, init) =>
+      String(url).endsWith('/calendars') ? json({}, 401) : original(url, init));
+    const calendar = new GoogleCalendarService(env.auth, env.storage);
+    await expect(calendar.createCalendar('student-a')).rejects.toMatchObject({ code: 'ACCOUNT_CHANGED' });
+    expect(env.fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/calendars'))).toHaveLength(1);
+    expect(env.identity.removeCachedAuthToken).toHaveBeenCalledTimes(1);
+  });
+
+  it('attempts a Calendar request only once after recovering from 401', async () => {
+    const env = setup();
+    await env.auth.connect();
+    const original = env.fetchMock.getMockImplementation()!;
+    let requests = 0;
+    env.fetchMock.mockImplementation(async (url, init) => {
+      if (String(url).includes('/calendar/v3/calendars/')) {
+        requests++;
+        return json({}, requests === 1 ? 401 : 503);
+      }
+      return original(url, init);
+    });
+    await expect(new GoogleCalendarService(env.auth, env.storage).getCalendar('student-a', 'calendar'))
+      .rejects.toMatchObject({ code: 'HTTP_503' });
+    expect(requests).toBe(2);
+    expect(env.identity.removeCachedAuthToken).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([403, 429])('does not invalidate a token for Calendar HTTP %i', async (status) => {
+    const env = setup();
+    await env.auth.connect();
+    const original = env.fetchMock.getMockImplementation()!;
+    env.fetchMock.mockImplementation(async (url, init) =>
+      String(url).endsWith('/calendars') ? json({}, status) : original(url, init));
+    await expect(new GoogleCalendarService(env.auth, env.storage).createCalendar('student-a'))
+      .rejects.toMatchObject({ code: status === 429 ? 'RATE_LIMIT' : 'HTTP_403' });
+    expect(env.identity.removeCachedAuthToken).not.toHaveBeenCalled();
+    expect(env.identity.clearAllCachedAuthTokens).not.toHaveBeenCalled();
+  });
+
+  it('does not invalidate a token for a Calendar network error', async () => {
+    const env = setup();
+    await env.auth.connect();
+    const original = env.fetchMock.getMockImplementation()!;
+    env.fetchMock.mockImplementation(async (url, init) => {
+      if (String(url).endsWith('/calendars')) throw new Error('network');
+      return original(url, init);
+    });
+    await expect(new GoogleCalendarService(env.auth, env.storage).createCalendar('student-a'))
+      .rejects.toMatchObject({ code: 'NETWORK' });
+    expect(env.identity.removeCachedAuthToken).not.toHaveBeenCalled();
+    expect(env.identity.clearAllCachedAuthTokens).not.toHaveBeenCalled();
   });
 
   it('shares concurrent synchronization and calendar creation', async () => {

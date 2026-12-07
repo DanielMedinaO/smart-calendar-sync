@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createBackgroundHandler } from '../src/background/handlers';
 import { GOOGLE_AUTH_STORAGE_KEY, GOOGLE_CALENDAR_SCOPE, GOOGLE_OPENID_SCOPE } from '../src/models/google-auth.model';
 import { GoogleAuthService } from '../src/services/google-auth.service';
@@ -19,6 +19,11 @@ function setup() {
   return { area, identity, service, auth: service() };
 }
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
 describe('GoogleAuthService', () => {
   it('connects interactively with only the required scope and stores no token', async () => {
     const { auth, area, identity } = setup();
@@ -37,16 +42,17 @@ describe('GoogleAuthService', () => {
   it('reports a missing or blank token and insufficient scopes', async () => {
     const { auth, identity } = setup();
     identity.getAuthToken.mockResolvedValueOnce({ token: ' ' });
-    expect(await auth.connect()).toMatchObject({ status: 'AUTHORIZATION_REQUIRED' });
+    expect(await auth.connect()).toMatchObject({ status: 'ERROR' });
     identity.getAuthToken.mockResolvedValueOnce({ token: 'private-token', grantedScopes: [] });
     expect(await auth.connect()).toMatchObject({ status: 'INSUFFICIENT_SCOPES' });
-    expect(identity.removeCachedAuthToken).toHaveBeenCalledWith({ token: 'private-token' });
+    expect(identity.removeCachedAuthToken).not.toHaveBeenCalled();
   });
 
-  it('rejects a token when Chrome does not report granted scopes', async () => {
+  it('accepts a token when Chrome omits the optional granted scopes', async () => {
     const { auth, identity } = setup();
     identity.getAuthToken.mockResolvedValueOnce({ token: 'private-token' });
-    expect(await auth.connect()).toMatchObject({ status: 'INSUFFICIENT_SCOPES' });
+    expect(await auth.connect()).toMatchObject({ status: 'CONNECTED' });
+    expect(identity.removeCachedAuthToken).not.toHaveBeenCalled();
   });
 
   it('checks status and obtains tokens non-interactively after connecting', async () => {
@@ -59,12 +65,22 @@ describe('GoogleAuthService', () => {
     expect(await auth.getConnectionStatus()).toMatchObject({ status: 'AUTHORIZATION_REQUIRED' });
   });
 
-  it('invalidates an individual token and marks authorization for rechecking', async () => {
+  it('uses the token silently renewed by Chrome after expiration', async () => {
+    const { auth, identity } = setup();
+    await auth.connect();
+    identity.getAuthToken.mockResolvedValueOnce({ token: 'renewed-token', grantedScopes: [GOOGLE_OPENID_SCOPE, GOOGLE_CALENDAR_SCOPE] });
+    expect(await auth.getAccessToken()).toBe('renewed-token');
+    expect(identity.getAuthToken.mock.calls.at(-1)?.[0]?.interactive).toBe(false);
+    expect(identity.removeCachedAuthToken).not.toHaveBeenCalled();
+    expect(identity.clearAllCachedAuthTokens).not.toHaveBeenCalled();
+  });
+
+  it('invalidates only the rejected token without requiring interactive authorization', async () => {
     const { auth, identity, area } = setup();
     await auth.connect();
     await auth.invalidateToken('private-token');
     expect(identity.removeCachedAuthToken).toHaveBeenCalledWith({ token: 'private-token' });
-    expect(area.data[GOOGLE_AUTH_STORAGE_KEY]).toMatchObject({ status: 'AUTHORIZATION_REQUIRED' });
+    expect(area.data[GOOGLE_AUTH_STORAGE_KEY]).toMatchObject({ status: 'CONNECTED' });
   });
 
   it('disconnects locally and prevents silent token requests after restart', async () => {
@@ -87,6 +103,130 @@ describe('GoogleAuthService', () => {
     area.data[GOOGLE_AUTH_STORAGE_KEY] = { connectionRequested: true, status: 'CONNECTING', message: null };
     identity.getAuthToken.mockRejectedValueOnce(new Error('interaction required'));
     expect(await service().getConnectionStatus()).toMatchObject({ status: 'AUTHORIZATION_REQUIRED' });
+  });
+
+  it('recovers silently from the legacy persistent 401 block after restart', async () => {
+    const { area, identity, service } = setup();
+    area.data[GOOGLE_AUTH_STORAGE_KEY] = {
+      connectionRequested: true, status: 'AUTHORIZATION_REQUIRED',
+      message: 'Google Calendar requiere una nueva autorización.', calendarAuthorizationRejected: true,
+    };
+    const state = await service().getConnectionStatus();
+    expect(state).toEqual({ connectionRequested: true, status: 'CONNECTED', message: null });
+    expect(area.data[GOOGLE_AUTH_STORAGE_KEY]).toEqual(state);
+    expect(identity.getAuthToken).toHaveBeenCalledOnce();
+    expect(identity.getAuthToken.mock.calls[0]?.[0]?.interactive).toBe(false);
+    expect(identity.clearAllCachedAuthTokens).not.toHaveBeenCalled();
+  });
+
+  it('does not use a token request that completed after the token was invalidated', async () => {
+    const { auth, identity } = setup();
+    await auth.connect();
+    let resolve!: (value: chrome.identity.GetAuthTokenResult) => void;
+    identity.getAuthToken.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+    identity.getAuthToken.mockResolvedValueOnce({ token: 'fresh-token', grantedScopes: [GOOGLE_OPENID_SCOPE, GOOGLE_CALENDAR_SCOPE] });
+    const pending = auth.getAccessToken();
+    await vi.waitFor(() => expect(identity.getAuthToken).toHaveBeenCalledTimes(2));
+    await auth.invalidateToken('private-token');
+    resolve({ token: 'private-token', grantedScopes: [GOOGLE_OPENID_SCOPE, GOOGLE_CALENDAR_SCOPE] });
+    expect(await pending).toBe('fresh-token');
+    expect(identity.removeCachedAuthToken).toHaveBeenCalledTimes(1);
+    expect(identity.clearAllCachedAuthTokens).not.toHaveBeenCalled();
+  });
+
+  it('surfaces a failed cache invalidation to concurrent requests and permits a later retry', async () => {
+    const { auth, identity } = setup();
+    await auth.connect();
+    let reject!: (error: Error) => void;
+    identity.removeCachedAuthToken.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+    const invalidation = auth.invalidateToken('private-token');
+    const token = auth.getAccessToken();
+    const failures = Promise.all([
+      expect(invalidation).rejects.toMatchObject({ status: 'ERROR', reason: 'CACHE_INVALIDATION_FAILED' }),
+      expect(token).rejects.toMatchObject({ status: 'ERROR', reason: 'CACHE_INVALIDATION_FAILED' }),
+    ]);
+    await vi.waitFor(() => expect(identity.removeCachedAuthToken).toHaveBeenCalledOnce());
+    reject(new Error('cache failure'));
+    await failures;
+    expect(identity.getAuthToken).toHaveBeenCalledTimes(1);
+    expect(await auth.getAccessToken()).toBe('private-token');
+  });
+
+  it.each([403, 429, 503])('does not treat UserInfo HTTP %i as expired authorization', async (status) => {
+    const { auth, identity } = setup();
+    await auth.connect();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status })));
+    await expect(auth.getIdentityContext()).rejects.toMatchObject({ status: 'ERROR', reason: `USERINFO_HTTP_${status}` });
+    expect(identity.removeCachedAuthToken).not.toHaveBeenCalled();
+    expect(identity.clearAllCachedAuthTokens).not.toHaveBeenCalled();
+  });
+
+  it('invalidates an expired UserInfo token and validates the silently recovered token', async () => {
+    const { auth, identity } = setup();
+    await auth.connect();
+    let token = 'expired-token';
+    identity.getAuthToken.mockImplementation(async () => ({
+      token, grantedScopes: [GOOGLE_OPENID_SCOPE, GOOGLE_CALENDAR_SCOPE],
+    }));
+    identity.removeCachedAuthToken.mockImplementation(async () => { token = 'fresh-token'; });
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
+      new Headers(init?.headers).get('Authorization') === 'Bearer expired-token'
+        ? new Response('{}', { status: 401 })
+        : new Response(JSON.stringify({ sub: 'account' }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await auth.getIdentityContext()).toEqual({ token: 'fresh-token', sub: 'account' });
+    expect(identity.removeCachedAuthToken).toHaveBeenCalledWith({ token: 'expired-token' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(identity.clearAllCachedAuthTokens).not.toHaveBeenCalled();
+  });
+
+  it('does not persist a reconnection block after two rejected UserInfo tokens', async () => {
+    const { auth, identity, area } = setup();
+    await auth.connect();
+    const fetchMock = vi.fn(async () => new Response('{}', { status: 401 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(auth.getIdentityContext()).rejects.toMatchObject({ status: 'ERROR', reason: 'USERINFO_HTTP_401' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(identity.removeCachedAuthToken).toHaveBeenCalledTimes(2);
+    expect(await auth.getConnectionStatus()).toMatchObject({ status: 'CONNECTED' });
+    expect(area.data[GOOGLE_AUTH_STORAGE_KEY]).not.toHaveProperty('calendarAuthorizationRejected');
+    expect(identity.getAuthToken.mock.calls.filter(([details]) => details?.interactive)).toHaveLength(1);
+  });
+
+  it('does not invalidate tokens on a UserInfo network failure or log sensitive error text', async () => {
+    const { auth, identity } = setup();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await auth.connect();
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('network private-token cookie-secret'); }));
+    await expect(auth.getIdentityContext()).rejects.toMatchObject({ status: 'ERROR', reason: 'NETWORK_ERROR' });
+    expect(identity.removeCachedAuthToken).not.toHaveBeenCalled();
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private-token');
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('cookie-secret');
+    expect(JSON.stringify(warn.mock.calls)).toContain('NETWORK_ERROR');
+    expect(JSON.stringify(warn.mock.calls)).toContain('USERINFO_FAILED');
+  });
+
+  it('requires user action only when Chrome Identity cannot get a token silently, then recovers', async () => {
+    const { auth, identity } = setup();
+    await auth.connect();
+    identity.getAuthToken.mockRejectedValueOnce(new Error('OAuth2 not granted or revoked'));
+    expect(await auth.getConnectionStatus()).toMatchObject({ status: 'AUTHORIZATION_REQUIRED' });
+    expect(await auth.getConnectionStatus()).toMatchObject({ status: 'CONNECTED' });
+    expect(identity.getAuthToken.mock.calls.filter(([details]) => details?.interactive)).toHaveLength(1);
+    expect(identity.removeCachedAuthToken).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['HTTP 403: required permission missing', 'ACCESS_DENIED'],
+    ['HTTP 429: retry required', 'RATE_LIMIT'],
+    ['network connection failed', 'NETWORK_ERROR'],
+  ])('does not classify a token request error as expired authorization: %s', async (message, reason) => {
+    const { auth, identity } = setup();
+    await auth.connect();
+    identity.getAuthToken.mockRejectedValueOnce(new Error(message));
+    await expect(auth.getAccessToken()).rejects.toMatchObject({ status: 'ERROR', reason });
+    expect(identity.removeCachedAuthToken).not.toHaveBeenCalled();
+    expect(identity.clearAllCachedAuthTokens).not.toHaveBeenCalled();
   });
 
   it('surfaces configuration, test-user and network errors without logging raw details', async () => {
@@ -120,7 +260,8 @@ describe('GoogleAuthService', () => {
     await auth.disconnect();
     resolve({ token: 'private-token', grantedScopes: [GOOGLE_OPENID_SCOPE, GOOGLE_CALENDAR_SCOPE] });
     expect(await connecting).toMatchObject({ status: 'DISCONNECTED' });
-    expect(identity.clearAllCachedAuthTokens).toHaveBeenCalledTimes(2);
+    expect(identity.clearAllCachedAuthTokens).toHaveBeenCalledTimes(1);
+    expect(identity.removeCachedAuthToken).toHaveBeenCalledWith({ token: 'private-token' });
     expect(area.data[GOOGLE_AUTH_STORAGE_KEY]).toMatchObject({ status: 'DISCONNECTED', connectionRequested: false });
   });
 

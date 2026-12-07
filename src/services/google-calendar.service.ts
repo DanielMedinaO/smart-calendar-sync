@@ -1,6 +1,7 @@
 import type { CalendarAccountState, CalendarEventInput, CalendarEventResource, CalendarResource } from '../models/google-calendar.model';
 import { GoogleAuthError, GoogleAuthService } from './google-auth.service';
 import { StorageService } from './storage.service';
+import { logger } from '../utils/logger';
 
 const BASE = 'https://www.googleapis.com/calendar/v3';
 const CALENDAR = { summary: 'SMART – English Classes', description: 'Clases de inglés sincronizadas mediante Smart Calendar Sync', timeZone: 'America/Bogota' };
@@ -30,68 +31,86 @@ export class GoogleCalendarService {
 
   async #request(sub: string, path: string, method: 'GET' | 'POST', body?: unknown, safe = false): Promise<unknown> {
     let refreshed = false;
-    for (let attempt = 0; ; attempt++) {
-      const context = await this.#auth.getIdentityContext();
-      if (context.sub !== sub) throw new GoogleCalendarError('ACCOUNT_CHANGED', 'La cuenta de Google cambió. Actualiza las clases antes de sincronizar.');
-      let response: Response;
-      try {
-        response = await fetch(BASE + path, {
-          method,
-          headers: { Authorization: `Bearer ${context.token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
-          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-          signal: AbortSignal.timeout(15_000),
-        });
-      } catch {
-        if (safe && attempt < 2) {
+    try {
+      for (let attempt = 0; ; attempt++) {
+        const context = await this.#auth.getIdentityContext();
+        if (context.sub !== sub) throw new GoogleCalendarError('ACCOUNT_CHANGED', 'La cuenta de Google cambió. Actualiza las clases antes de sincronizar.');
+        let response: Response;
+        try {
+          response = await fetch(BASE + path, {
+            method,
+            headers: { Authorization: `Bearer ${context.token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+            ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+            signal: AbortSignal.timeout(15_000),
+          });
+        } catch {
+          logger.warn('NETWORK_ERROR origen=CALENDAR motivo=REQUEST_FAILED');
+          if (safe && !refreshed && attempt < 2) {
+            await new Promise((resolve) => setTimeout(resolve, 250 * 2 ** attempt));
+            continue;
+          }
+          throw new GoogleCalendarError('NETWORK', 'No se pudo contactar con Google Calendar o se agotó el tiempo de espera.');
+        }
+        if (response.status === 401 && !refreshed) {
+          logger.warn('CALENDAR_REQUEST_FAILED codigo=HTTP_401 motivo=TOKEN_REJECTED');
+          refreshed = true;
+          await this.#auth.invalidateToken(context.token);
+          continue;
+        }
+        if (response.status === 401) {
+          logger.warn('CALENDAR_REQUEST_FAILED codigo=HTTP_401 motivo=RETRY_REJECTED');
+          await this.#auth.invalidateToken(context.token);
+          throw new GoogleAuthError('ERROR', 'Google Calendar rechazó el token renovado. Vuelve a intentarlo.', 'CALENDAR_HTTP_401');
+        }
+        if (response.ok) {
+          try {
+            const value: unknown = await response.json();
+            if (refreshed) logger.info('TOKEN_RECOVERY_SUCCEEDED origen=CALENDAR motivo=REQUEST_ACCEPTED');
+            return value;
+          } catch {
+            throw new GoogleCalendarError('INVALID_RESPONSE', 'Google Calendar devolvió una respuesta inválida.');
+          }
+        }
+        let reason = '';
+        try {
+          const data: unknown = await response.json();
+          if (record(data) && record(data.error) && Array.isArray(data.error.errors)) {
+            const first: unknown = data.error.errors[0];
+            if (record(first) && typeof first.reason === 'string') reason = first.reason;
+          }
+        } catch {
+          // HTTP status is sufficient if Google supplies no JSON error body.
+        }
+        const rateLimited = response.status === 429 ||
+          (response.status === 403 && /^(rateLimitExceeded|userRateLimitExceeded|quotaExceeded|dailyLimitExceeded)$/i.test(reason));
+        const cause = rateLimited ? 'RATE_LIMIT' : response.status === 403 ?
+          (/^insufficientPermissions$/i.test(reason) ? 'INSUFFICIENT_PERMISSIONS' : 'PERMISSION_DENIED') : 'HTTP_ERROR';
+        logger.warn(`CALENDAR_REQUEST_FAILED codigo=HTTP_${response.status} motivo=${cause}`);
+        if (safe && !refreshed && attempt < 2 && (rateLimited || response.status >= 500)) {
           await new Promise((resolve) => setTimeout(resolve, 250 * 2 ** attempt));
           continue;
         }
-        throw new GoogleCalendarError('NETWORK', 'No se pudo contactar con Google Calendar o se agotó el tiempo de espera.');
+        const code = rateLimited ? 'RATE_LIMIT' : `HTTP_${response.status}`;
+        const messages: Record<string, string> = {
+          HTTP_400: 'Google Calendar rechazó la solicitud.',
+          HTTP_403: 'Google Calendar denegó el acceso o faltan permisos.',
+          HTTP_404: 'El recurso de Google Calendar no existe o no es accesible.',
+          HTTP_409: 'Existe un conflicto con un recurso de Google Calendar.',
+          RATE_LIMIT: 'Google Calendar limita temporalmente las solicitudes.',
+        };
+        throw new GoogleCalendarError(code, messages[code] ?? (response.status >= 500
+          ? 'Google Calendar no está disponible temporalmente.'
+          : 'Google Calendar no pudo completar la solicitud.'), response.status);
       }
-      if (response.status === 401 && !refreshed) {
-        refreshed = true;
-        await this.#auth.invalidateToken(context.token);
-        continue;
+    } catch (error) {
+      if (refreshed) {
+        const reason = error instanceof GoogleAuthError ? error.reason :
+          error instanceof GoogleCalendarError ? error.code : 'UNEXPECTED';
+        const code = error instanceof GoogleAuthError ? error.status :
+          error instanceof GoogleCalendarError ? error.code : 'ERROR';
+        logger.warn(`TOKEN_RECOVERY_FAILED origen=CALENDAR codigo=${code} motivo=${reason}`);
       }
-      if (response.status === 401) {
-        await this.#auth.rejectCalendarAuthorization(context.token);
-        throw new GoogleAuthError('AUTHORIZATION_REQUIRED', 'Google Calendar requiere una nueva autorización. Vuelve a conectar tu cuenta.');
-      }
-      if (response.ok) {
-        try {
-          return await response.json() as unknown;
-        } catch {
-          throw new GoogleCalendarError('INVALID_RESPONSE', 'Google Calendar devolvió una respuesta inválida.');
-        }
-      }
-      let reason = '';
-      try {
-        const data: unknown = await response.json();
-        if (record(data) && record(data.error) && Array.isArray(data.error.errors)) {
-          const first: unknown = data.error.errors[0];
-          if (record(first) && typeof first.reason === 'string') reason = first.reason;
-        }
-      } catch {
-        // HTTP status is sufficient if Google supplies no JSON error body.
-      }
-      const rateLimited = response.status === 429 ||
-        (response.status === 403 && /rateLimitExceeded|userRateLimitExceeded|quotaExceeded|dailyLimitExceeded/i.test(reason));
-      if (safe && attempt < 2 && (rateLimited || response.status >= 500)) {
-        await new Promise((resolve) => setTimeout(resolve, 250 * 2 ** attempt));
-        continue;
-      }
-      const code = rateLimited ? 'RATE_LIMIT' : `HTTP_${response.status}`;
-      const messages: Record<string, string> = {
-        HTTP_400: 'Google Calendar rechazó la solicitud.',
-        HTTP_401: 'La autorización de Google expiró. Vuelve a conectar tu cuenta.',
-        HTTP_403: 'Google Calendar denegó el acceso o faltan permisos.',
-        HTTP_404: 'El recurso de Google Calendar no existe o no es accesible.',
-        HTTP_409: 'Existe un conflicto con un recurso de Google Calendar.',
-        RATE_LIMIT: 'Google Calendar limita temporalmente las solicitudes.',
-      };
-      throw new GoogleCalendarError(code, messages[code] ?? (response.status >= 500
-        ? 'Google Calendar no está disponible temporalmente.'
-        : 'Google Calendar no pudo completar la solicitud.'), response.status);
+      throw error;
     }
   }
 

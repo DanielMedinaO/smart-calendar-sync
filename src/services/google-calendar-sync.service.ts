@@ -120,7 +120,7 @@ export class GoogleCalendarSyncService {
     try {
       fetched = await refresh();
     } catch (error) {
-      if (!automatic) {
+      if (!automatic && !(error instanceof GoogleAuthError)) {
         await this.#linking.unlink();
         await this.#storage.clearClassOwner();
       }
@@ -132,8 +132,10 @@ export class GoogleCalendarSyncService {
       throw new GoogleCalendarError('ACCOUNT_CHANGED', 'La cuenta de Google cambió durante la consulta. Vuelve a sincronizar.');
     }
     if (!fetched.response.success) {
-      await this.#linking.unlink();
-      await this.#storage.clearClassOwner();
+      if (fetched.response.errorCode !== 'GOOGLE_IDENTITY_UNAVAILABLE') {
+        await this.#linking.unlink();
+        await this.#storage.clearClassOwner();
+      }
       throw new GoogleCalendarError(fetched.response.errorCode, fetched.response.errorMessage);
     }
     if (!fetched.studentFingerprint) {
