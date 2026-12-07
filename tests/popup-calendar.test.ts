@@ -213,7 +213,7 @@ describe('manual Calendar synchronization in the popup', () => {
     button.click();
     expect(document.getElementById('calendar-sync-status')?.textContent).toBe('Verificando cuenta de Google...');
     expect(button.disabled).toBe(true);
-    expect((document.getElementById('refresh-button') as HTMLButtonElement).disabled).toBe(true);
+    expect(document.getElementById('refresh-button')).toBeNull();
     listener({ type: 'CALENDAR_SYNC_PROGRESS', phase: 'Validando clases...' }, { id: 'ext' });
     expect(document.getElementById('calendar-sync-status')?.textContent).toBe('Validando clases...');
     finish({ ok: false, code: 'NO_SMART_TAB', message: 'Abre SchoolPack' });

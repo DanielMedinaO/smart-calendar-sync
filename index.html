@@ -10,98 +10,70 @@
     <main class="popup">
       <header class="header">
         <img class="header__logo" src="./icons/logo.svg" width="36" height="36" alt="" />
-        <div>
+        <div class="header__text">
           <h1 class="header__title">Smart Calendar Sync</h1>
           <p class="header__subtitle">Your English classes, synchronized.</p>
         </div>
+        <button class="icon-button" id="open-settings" type="button" aria-label="Configuración">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.4 13a8 8 0 0 0 0-2l2-1.6-2-3.5-2.4 1a8 8 0 0 0-1.7-1L15 3H9l-.4 2.9a8 8 0 0 0-1.7 1l-2.4-1-2 3.5 2 1.6a8 8 0 0 0 0 2l-2 1.6 2 3.5 2.4-1a8 8 0 0 0 1.7 1L9 21h6l.4-2.9a8 8 0 0 0 1.7-1l2.4 1 2-3.5-2-1.6zM12 16a4 4 0 1 1 0-8 4 4 0 0 1 0 8z"/></svg>
+        </button>
       </header>
 
-      <section class="section" aria-label="Estado de conexiones">
-        <ul class="status-list">
-          <li class="status">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M12 3 2 8l10 5 8-4v6h2V8L12 3z" />
-              <path d="M6 12.5V16c0 1.7 2.7 3 6 3s6-1.3 6-3v-3.5l-6 3-6-3z" />
-            </svg>
-            <span class="status__label">SchoolPack</span>
-            <span class="status__value" id="smart-status" data-state="loading">
-              <span class="dot" aria-hidden="true"></span><span id="smart-status-text">Comprobando…</span>
-            </span>
-          </li>
-          <li class="status">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M7 2v2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2V2h-2v2H9V2H7zm-2 8h14v10H5V10z" />
-            </svg>
-            <span class="status__label">Google Calendar</span>
-            <span class="status__value" id="google-status" data-state="loading" role="status">
-              <span class="dot" aria-hidden="true"></span><span id="google-status-text">Comprobando…</span>
-            </span>
-          </li>
-        </ul>
-        <p class="notice" id="google-notice" role="status" hidden></p>
-        <button class="button button--secondary" id="connect-google" type="button" disabled>
-          <img class="google-icon" src="./icons/google.svg" width="18" height="18" alt="" />
-          <span id="connect-google-label">Conectar con Google</span>
-        </button>
-        <button class="button button--secondary" id="disconnect-google" type="button" hidden>
-          Desconectar Google
-        </button>
-        <div id="calendar-controls" hidden>
-          <p class="auto-sync-indicator" id="auto-sync-indicator" hidden><span class="dot" aria-hidden="true"></span> Sincronización automática activa</p>
-          <p class="notice" id="calendar-name" hidden></p>
+      <div id="home-view">
+        <section class="section card connections" aria-label="Estado de conexiones">
+          <ul class="status-list">
+            <li class="status"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 8l10 5 8-4v6h2V8L12 3zM6 12.5V16c0 1.7 2.7 3 6 3s6-1.3 6-3v-3.5l-6 3-6-3z"/></svg><span class="status__label">SchoolPack</span><span class="status__value" id="smart-status" data-state="loading"><span class="dot" aria-hidden="true"></span><span id="smart-status-text">Comprobando…</span></span></li>
+            <li class="status"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 2v2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2V2h-2v2H9V2H7zm-2 8h14v10H5V10z"/></svg><span class="status__label">Google Calendar</span><span class="status__value" id="google-status" data-state="loading" role="status"><span class="dot" aria-hidden="true"></span><span id="google-status-text">Comprobando…</span></span></li>
+          </ul>
+          <p class="notice" id="google-notice" role="status" hidden></p>
+          <p class="notice" id="smart-notice" role="status" hidden></p>
+          <button class="button button--secondary" id="open-schoolpack" type="button" hidden>Abrir SchoolPack</button>
+        </section>
+        <section class="section card sync-card" aria-label="Estado de sincronización" aria-live="polite">
+          <h2 class="sync-title" id="sync-title">Comprobando sincronización…</h2>
           <p class="notice" id="calendar-sync-status" role="status"></p>
-          <p class="last-sync" id="last-sync"></p>
-          <div class="card" id="sync-confirmation" role="group" aria-labelledby="sync-confirmation-text" hidden>
-            <p class="notice" id="sync-confirmation-text"></p>
-            <button class="button button--secondary" id="confirm-sync" type="button">Confirmar</button>
-            <button class="button button--secondary" id="cancel-sync" type="button">Cancelar</button>
+          <p class="auto-sync-indicator" id="auto-sync-indicator" hidden>Sincronización automática activa</p>
+          <p class="last-sync" id="last-sync">Última sincronización exitosa: No disponible</p>
+        </section>
+        <section class="section card class-card" aria-labelledby="next-class-title">
+          <h2 class="section__title" id="next-class-title"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16zm.5-13H11v6l5.2 3.1.8-1.2-4.5-2.7V7z"/></svg>Próxima clase</h2>
+          <div id="next-class"><p class="card__empty">Aún no hay información de clases.</p></div>
+          <p id="next-class-sync" class="class-sync" hidden></p>
+        </section>
+        <details class="section upcoming" id="upcoming" hidden><summary id="upcoming-summary">Más clases</summary><ul class="class-list" id="upcoming-list"></ul></details>
+        <p class="last-updated" id="last-updated" hidden></p>
+        <div class="section actions">
+          <button class="button" id="connect-google" type="button" disabled><img class="google-icon" src="./icons/google.svg" width="18" height="18" alt="" /><span id="connect-google-label">Conectar con Google</span></button>
+          <div id="calendar-controls" hidden><button class="button" id="sync-calendar" type="button">Sincronizar ahora</button></div>
+          <button class="button button--secondary" id="open-calendar" type="button">Abrir Google Calendar ↗</button>
+          <div class="card confirmation" id="sync-confirmation" role="group" aria-labelledby="sync-confirmation-text" hidden>
+            <p id="sync-confirmation-text"></p><button class="button" id="confirm-sync" type="button">Confirmar</button><button class="button button--secondary" id="cancel-sync" type="button">Cancelar</button>
           </div>
-          <button class="button button--secondary" id="sync-calendar" type="button">Sincronizar ahora</button>
-          <button class="button button--secondary" id="open-calendar" type="button">Abrir Google Calendar</button>
         </div>
-        <button class="link-button" id="unlink-accounts" type="button" hidden>Desvincular destino</button>
-        <p class="notice" id="smart-notice" role="status" hidden></p>
-        <button class="button button--secondary" id="open-schoolpack" type="button" hidden>
-          Abrir SchoolPack
-        </button>
-      </section>
+      </div>
 
-      <section class="section card" aria-labelledby="next-class-title">
-        <h2 class="section__title" id="next-class-title">
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16zm.5-13H11v6l5.2 3.1.8-1.2-4.5-2.7V7z" />
-          </svg>
-          Próxima clase
-        </h2>
-        <div id="next-class">
-          <p class="card__empty">Aún no hay información de clases.</p>
+      <section id="settings-view" class="section view" aria-labelledby="settings-title" hidden>
+        <button class="back-button" id="settings-back" type="button">← Inicio</button>
+        <h2 id="settings-title" tabindex="-1">Configuración</h2>
+        <div class="card settings-card">
+          <h3>Google Calendar</h3>
+          <p id="settings-google">Comprobando…</p>
+          <p>Calendario de destino: <strong id="calendar-name">No disponible</strong></p>
+          <button class="button button--secondary" id="disconnect-google" type="button" hidden>Desconectar Google</button>
+          <button class="button button--secondary" id="unlink-accounts" type="button" hidden>Desvincular destino</button>
         </div>
+        <div class="card settings-card"><h3>Sincronización automática</h3><p>Activada de forma predeterminada cuando el destino está vinculado y SchoolPack está disponible.</p><h3>Recordatorios</h3><p>Notificaciones de Google Calendar: 24 horas y 30 minutos antes de cada clase.</p></div>
+        <div class="card settings-card"><button class="button button--secondary" id="open-diagnostics" type="button">Diagnóstico</button><button class="button button--secondary" id="clear-data" type="button">Borrar datos locales</button><p>Estas acciones no eliminan automáticamente los eventos existentes de Google Calendar.</p></div>
+        <div class="card confirmation" id="sensitive-confirmation" role="group" aria-labelledby="sensitive-text" hidden><p id="sensitive-text"></p><button class="button" id="confirm-sensitive" type="button">Confirmar</button><button class="button button--secondary" id="cancel-sensitive" type="button">Cancelar</button></div>
+        <p id="settings-feedback" role="status"></p>
       </section>
-
-      <details class="section upcoming" id="upcoming" hidden>
-        <summary id="upcoming-summary">Más clases</summary>
-        <ul class="class-list" id="upcoming-list"></ul>
-      </details>
-
-      <p class="last-updated" id="last-updated" hidden></p>
-      <button class="link-button" id="clear-data" type="button" hidden>Borrar datos locales</button>
-
-      <button class="button" id="refresh-button" type="button">
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M12 4V1L8 5l4 4V6a6 6 0 0 1 5.7 7.9l1.5 1.5A8 8 0 0 0 12 4zm-5.7 3.1-1.5-1.5A8 8 0 0 0 12 20v3l4-4-4-4v3a6 6 0 0 1-5.7-7.9z" />
-        </svg>
-        <span id="refresh-label">Actualizar clases</span>
-      </button>
-
-      <p class="diagnostic" id="diagnostic" data-state="checking" role="status">
-        <span class="dot" aria-hidden="true"></span>
-        <span id="diagnostic-text">Diagnóstico: comprobando…</span>
-      </p>
-
-      <footer class="footer">
-        <span>Smart Calendar Sync</span>
-        <span id="version">v–</span>
-      </footer>
+      <section id="diagnostics-view" class="section view" aria-labelledby="diagnostics-title" hidden>
+        <button class="back-button" id="diagnostics-back" type="button">← Configuración</button><h2 id="diagnostics-title" tabindex="-1">Diagnóstico</h2>
+        <p class="diagnostic" id="diagnostic" data-state="checking" role="status"><span class="dot" aria-hidden="true"></span><span id="diagnostic-text">Diagnóstico: comprobando…</span></p>
+        <dl id="diagnostic-details" class="diagnostic-details"></dl>
+        <button class="button button--secondary" id="copy-diagnostics" type="button">Copiar diagnóstico</button><p id="copy-feedback" role="status"></p>
+      </section>
+      <footer class="footer"><span>Smart Calendar Sync</span><span id="version">v–</span></footer>
     </main>
     <script type="module" src="/src/popup/main.ts"></script>
   </body>

@@ -9,6 +9,8 @@ import {
   MESSAGE_GET_CACHED_SMART_CLASSES,
   MESSAGE_GET_SMART_CLASSES,
   MESSAGE_PING,
+  MESSAGE_GET_QUEUE_DIAGNOSTICS,
+  isDiagnosticErrorCode,
   isPongMessage,
   isSmartClassesResponse,
   type PongMessage,
@@ -18,6 +20,34 @@ import {
 import { isCachedSmartClassesResponse, type CachedSmartClassesResponse } from '../models/storage.model';
 import { isGoogleAuthState, type GoogleAuthState } from '../models/google-auth.model';
 import { isCalendarStatus, isSyncResponse, type CalendarStatus, type SyncResponse } from '../models/google-calendar.model';
+import type { SyncJobState } from './sync-queue.service';
+
+export interface QueueDiagnostics {
+  counts: Record<SyncJobState, number>;
+  nextRetry: number | null;
+  errorCode: string | null;
+  alarms: boolean | null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+export async function requestQueueDiagnostics(runtime: MessageSender): Promise<QueueDiagnostics> {
+  const value = await runtime.sendMessage({ type: MESSAGE_GET_QUEUE_DIAGNOSTICS });
+  const counts = typeof value === 'object' && value !== null && 'counts' in value ? value.counts : undefined;
+  if (typeof value !== 'object' || value === null || !('counts' in value) ||
+      !isRecord(counts) ||
+      !(['pending', 'processing', 'retry', 'blocked', 'failed'] as const).every((key) =>
+        key in counts && typeof counts[key] === 'number' &&
+        Number.isSafeInteger(counts[key]) && counts[key] >= 0) ||
+      !('nextRetry' in value) || !(value.nextRetry === null || (typeof value.nextRetry === 'number' && Number.isFinite(value.nextRetry))) ||
+      !('errorCode' in value) || !(value.errorCode === null || (typeof value.errorCode === 'string' && isDiagnosticErrorCode(value.errorCode))) ||
+      !('alarms' in value) || !(value.alarms === null || typeof value.alarms === 'boolean')) {
+    throw new Error('Respuesta inválida del diagnóstico de la cola.');
+  }
+  return value as QueueDiagnostics;
+}
 
 /** Subset of `chrome.runtime` needed here, so it can be faked in tests. */
 export interface MessageSender {

@@ -10,6 +10,7 @@ import { GoogleCalendarError, GoogleCalendarService } from './google-calendar.se
 import { canonicalStorageValue, StorageService } from './storage.service';
 
 const MAX_AGE_MS = 15 * 60_000;
+const RETRYABLE_CODES = new Set(['NETWORK', 'RATE_LIMIT', 'HTTP_500', 'HTTP_502', 'HTTP_503', 'HTTP_504']);
 const blank = (): CalendarAccountState => ({ calendar: null, creationPending: false, lastResult: null, lastSuccessfulResult: null });
 export interface SyncFetchResult {
   response: SmartClassesResponse;
@@ -97,7 +98,10 @@ export class GoogleCalendarSyncService {
       }
       logger.error(`validacion=false codigo=${code}`);
       return { ok: false, code,
-        message: error instanceof Error ? error.message : 'No fue posible sincronizar con Google Calendar.' };
+        message: error instanceof Error ? error.message : 'No fue posible sincronizar con Google Calendar.',
+        ...(error instanceof GoogleAuthError && ['NETWORK_ERROR', 'RATE_LIMIT'].includes(error.reason)
+          ? { retryableCode: error.reason === 'NETWORK_ERROR' ? 'NETWORK' : 'RATE_LIMIT' } : {}),
+        ...(error instanceof GoogleCalendarError && error.retryAfterMs !== undefined ? { retryAfterMs: error.retryAfterMs } : {}) };
     });
     this.#running = pending;
     this.#runningAutomatic = automatic;
@@ -135,7 +139,7 @@ export class GoogleCalendarSyncService {
       throw new GoogleCalendarError('ACCOUNT_CHANGED', 'La cuenta de Google cambió durante la consulta. Vuelve a sincronizar.');
     }
     if (!fetched.response.success) {
-      if (fetched.response.errorCode !== 'GOOGLE_IDENTITY_UNAVAILABLE') {
+      if (!automatic && fetched.response.errorCode !== 'GOOGLE_IDENTITY_UNAVAILABLE') {
         await this.#linking.unlink();
         await this.#storage.clearClassOwner();
       }
@@ -301,12 +305,18 @@ export class GoogleCalendarSyncService {
                 ['ACCOUNT_CHANGED', 'CONTEXT_CHANGED', 'CONFIRM_LEGACY', 'LEGACY_CONFIRMATION_REQUIRED'].includes(conflict.code)) throw conflict;
             result.failed++;
             outcome = 'failed';
+            if (conflict instanceof GoogleCalendarError && RETRYABLE_CODES.has(conflict.code)) {
+              result.retryableError = { code: conflict.code, retryAfterMs: Math.max(result.retryableError?.retryAfterMs ?? 0, conflict.retryAfterMs ?? 0) };
+            }
             result.errors.push(conflict instanceof GoogleCalendarError ? `${conflict.code}: ${conflict.message}` :
               conflict instanceof Error ? conflict.message : 'No se pudo verificar el conflicto.');
           }
         } else {
           result.failed++;
           outcome = 'failed';
+          if (error instanceof GoogleCalendarError && RETRYABLE_CODES.has(error.code)) {
+            result.retryableError = { code: error.code, retryAfterMs: Math.max(result.retryableError?.retryAfterMs ?? 0, error.retryAfterMs ?? 0) };
+          }
           result.errors.push(error instanceof Error ? error.message : 'No se pudo crear el evento.');
         }
       }
@@ -314,6 +324,7 @@ export class GoogleCalendarSyncService {
       result.syncedAt = new Date().toISOString();
       account = { ...account, lastResult: { ...result, errors: [...result.errors] } };
       await this.#storage.saveCalendarAccount(sub, account);
+      if (result.retryableError) break;
     }
     await verifyDestination();
     if (result.failed === 0 && result.nextClass !== 'failed') {

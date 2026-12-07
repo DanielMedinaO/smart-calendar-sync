@@ -7,6 +7,7 @@ import type { StorageArea } from '../services/storage.service';
 import { StorageService } from '../services/storage.service';
 import { logger } from '../utils/logger';
 import { createBackgroundHandler } from './handlers';
+import { SYNC_QUEUE_ALARM, SYNC_QUEUE_WATCHDOG_ALARM } from '../services/sync-queue.service';
 
 chrome.runtime.onInstalled.addListener(() => {
   logger.info('Service worker installed.');
@@ -30,6 +31,26 @@ const handle = createBackgroundHandler({
   },
   extensionId: chrome.runtime.id,
   extensionBaseUrl: chrome.runtime.getURL(''),
+  alarms: chrome.alarms,
+  getQueueAlarms: async () => (await chrome.alarms.get(SYNC_QUEUE_WATCHDOG_ALARM)) !== undefined,
+  queueStorage: chrome.storage.local as StorageArea,
+});
+
+const queueReady = handle.queue!.recover().catch((error: unknown) => {
+  logger.error('No se pudo recuperar la cola de sincronización.');
+  return Promise.reject(error);
+});
+void queueReady.then(() => handle.queue!.process()).catch(() => logger.error('No se pudo procesar la cola de sincronización.'));
+void chrome.alarms.get(SYNC_QUEUE_WATCHDOG_ALARM).then((alarm) => {
+  if (!alarm) return chrome.alarms.create(SYNC_QUEUE_WATCHDOG_ALARM, { periodInMinutes: 1 });
+  return undefined;
+}).catch(() => logger.error('No se pudo programar la recuperación de la cola.'));
+chrome.runtime.onStartup.addListener(() => {
+  void queueReady.then(() => handle.queue!.wake()).catch(() => logger.error('No se pudo recuperar la cola al iniciar Chrome.'));
+});
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name !== SYNC_QUEUE_ALARM && alarm.name !== SYNC_QUEUE_WATCHDOG_ALARM) return;
+  void queueReady.then(() => handle.queue!.wake()).catch(() => logger.error('No se pudo procesar la cola de sincronización.'));
 });
 
 void googleAuth.getConnectionStatus().catch(() => {
@@ -44,21 +65,13 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
     return false;
   }
 
-  const pending = handle(message, sender);
-  if (pending !== undefined) {
-    pending.then(sendResponse, () => {
-      logger.error('Background operation failed.');
-      sendResponse(undefined);
-    });
-    // Asynchronous response: keep the message channel open.
-    return true;
-  }
-
-  const response = handleMessage(message);
-  if (response === undefined) {
-    return false;
-  }
-
-  sendResponse(response);
-  return false;
+  void queueReady.catch(() => undefined).then(() => {
+    const pending = handle(message, sender);
+    if (pending !== undefined) return pending;
+    return handleMessage(message);
+  }).then(sendResponse, () => {
+    logger.error('Background operation failed.');
+    sendResponse(undefined);
+  });
+  return true;
 });

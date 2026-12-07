@@ -468,7 +468,7 @@ describe('Google Calendar sync', () => {
     const tab = { id: 'ext', frameId: 0, tab: { id: 1, url: 'https://schoolpack.smart.edu.co/idiomas/home' } };
     const response = { success: true as const, classes: [item], fetchedAt: now, skippedCount: 0 };
 
-    async function prepare() {
+    async function prepare(queued = true) {
       vi.setSystemTime(new Date(now));
       const env = setup();
       await env.auth.connect();
@@ -481,20 +481,100 @@ describe('Google Calendar sync', () => {
       const sendMessage = vi.fn(async (_id: number, message: { type: string }) =>
         message.type === 'GET_STUDENT_IDENTITY' ? { studentDocument: 'STUDENT123' } :
           { response, studentDocument: 'STUDENT123' });
-      const sync = new GoogleCalendarSyncService(env.auth, new GoogleCalendarService(env.auth, env.storage), env.storage, env.linking);
-      const handler = createBackgroundHandler({
-        storage: env.storage, googleAuth: env.auth, calendarSync: sync, linking: env.linking,
-        tabs: { query: async () => [{ id: 1, url: tab.tab.url }], sendMessage },
-        extensionId: 'ext', extensionBaseUrl: 'chrome-extension://ext/',
-      });
+      const buildHandler = () => {
+        const sync = new GoogleCalendarSyncService(env.auth, new GoogleCalendarService(env.auth, env.storage), env.storage, env.linking);
+        const handler = createBackgroundHandler({
+          storage: env.storage, googleAuth: env.auth, calendarSync: sync, linking: env.linking,
+          tabs: { query: async () => [{ id: 1, url: tab.tab.url }], sendMessage },
+          extensionId: 'ext', extensionBaseUrl: 'chrome-extension://ext/',
+          ...(queued ? { queueStorage: env.area, alarms: { create: async () => {}, clear: async () => true } } : {}),
+        });
+        return { handler, sync };
+      };
+      const { handler, sync } = buildHandler();
       const report = async (result = response, studentDocument = 'STUDENT123') => {
         expect(await handler({ type: 'SMART_FETCH_STARTED' }, tab)).toEqual({ granted: true });
         return handler({ type: 'SMART_FETCH_COMPLETED', result, studentDocument }, tab);
       };
       const writes = () => env.fetchMock.mock.calls.filter(([url, init]) =>
         String(url).includes('/events') && init?.method === 'POST');
-      return { ...env, destination, handler, sync, sendMessage, report, writes };
+      return { ...env, destination, handler, sync, sendMessage, report, writes, buildHandler };
     }
+
+    it('uses the persistent processor for manual and automatic synchronization', async () => {
+      const env = await prepare(true);
+      expect(await env.report()).toEqual({ ok: true });
+      expect(env.writes()).toHaveLength(1);
+      expect(env.sendMessage.mock.calls.filter(([, message]) => message.type === 'FETCH_SMART_CLASSES')).toHaveLength(0);
+      expect(env.area.data.syncQueue).toEqual([]);
+      expect(await env.handler({ type: 'SYNC_GOOGLE_CALENDAR', confirmCreation: false, confirmDestination: false }, popup))
+        .toMatchObject({ ok: true });
+      expect(env.sendMessage.mock.calls.filter(([, message]) => message.type === 'FETCH_SMART_CLASSES')).toHaveLength(1);
+      expect(env.area.data.syncQueue).toEqual([]);
+    });
+
+    it('requires explicit destination confirmation through the queued manual flow', async () => {
+      const env = await prepare(true);
+      await env.linking.unlink();
+      const message = { type: 'SYNC_GOOGLE_CALENDAR', confirmCreation: false, confirmDestination: false };
+      expect(await env.handler(message, popup)).toMatchObject({ ok: false, code: 'CONFIRM_DESTINATION' });
+      expect(env.writes()).toHaveLength(0);
+      expect(env.area.data.syncQueue).toMatchObject([{ state: 'blocked', errorCode: 'CONFIRM_DESTINATION' }]);
+      expect(await env.handler({ ...message, confirmDestination: true }, popup)).toMatchObject({ ok: true });
+      expect(env.writes()).toHaveLength(1);
+      expect(env.area.data.syncQueue).toEqual([]);
+    });
+
+    it('retries a transient event failure after a worker restart using the existing sync safeguards', async () => {
+      const env = await prepare(true);
+      const original = env.fetchMock.getMockImplementation()!;
+      let limited = true;
+      env.fetchMock.mockImplementation(async (url, init) => {
+        if (limited && String(url).includes('/events') && init?.method === 'POST') {
+          limited = false;
+          return new Response('{}', { status: 429, headers: { 'Retry-After': '60' } });
+        }
+        return original(url, init);
+      });
+      await env.report();
+      expect(env.area.data.syncQueue).toMatchObject([{ state: 'retry', errorCode: 'RATE_LIMIT', attempts: 1 }]);
+      expect(await env.handler({ type: 'GET_GOOGLE_CALENDAR_STATUS' }, popup))
+        .toMatchObject({ error: 'Hay una sincronización pendiente de reintento.' });
+      vi.setSystemTime(new Date(Date.parse(now) + 60_000));
+      const restarted = env.buildHandler().handler;
+      await restarted.queue!.wake();
+      expect(env.area.data.syncQueue).toEqual([]);
+      expect(env.writes()).toHaveLength(2);
+      expect(env.sendMessage.mock.calls.some(([, message]) => message.type === 'FETCH_SMART_CLASSES')).toBe(true);
+    });
+
+    it('does not send further events after a transient rate limit', async () => {
+      const env = await prepare(true);
+      const original = env.fetchMock.getMockImplementation()!;
+      env.fetchMock.mockImplementation(async (url, init) =>
+        String(url).includes('/events') && init?.method === 'POST'
+          ? new Response('{}', { status: 429, headers: { 'Retry-After': '60' } }) : original(url, init));
+      await env.report({ ...response, classes: [item, { ...item, classNumber: '6', startTime: '2026-12-08T18:00:00-05:00',
+        endTime: '2026-12-08T19:30:00-05:00' }] });
+      expect(env.writes()).toHaveLength(1);
+      expect(env.area.data.syncQueue).toMatchObject([{ state: 'retry', errorCode: 'RATE_LIMIT' }]);
+    });
+
+    it('blocks a recovered job if the destination was unlinked and reauthorized', async () => {
+      const env = await prepare(true);
+      const original = env.fetchMock.getMockImplementation()!;
+      env.fetchMock.mockImplementation(async (url, init) =>
+        String(url).includes('/events') && init?.method === 'POST'
+          ? new Response('{}', { status: 429, headers: { 'Retry-After': '60' } }) : original(url, init));
+      await env.report();
+      await env.linking.unlink();
+      await env.linking.authorize(env.destination);
+      vi.setSystemTime(new Date(Date.parse(now) + 60_000));
+      const restarted = env.buildHandler().handler;
+      await restarted.queue!.wake();
+      expect(env.area.data.syncQueue).toMatchObject([{ state: 'blocked', errorCode: 'CONTEXT_CHANGED' }]);
+      expect(env.writes()).toHaveLength(1);
+    });
 
     it('syncs by default, ignoring an older disabled preference, but requires a linked destination', async () => {
       const env = await prepare();

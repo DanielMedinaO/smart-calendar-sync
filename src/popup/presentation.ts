@@ -1,0 +1,35 @@
+import type { GoogleAuthState } from '../models/google-auth.model';
+import type { CalendarStatus } from '../models/google-calendar.model';
+import type { CachedSmartClassesResponse } from '../models/storage.model';
+import type { QueueDiagnostics } from '../services/messaging';
+
+export function describeSynchronization(auth: GoogleAuthState | undefined, calendar: CalendarStatus | undefined,
+  queue: QueueDiagnostics | undefined, cache: CachedSmartClassesResponse | undefined): { title: string; state: string } {
+  if (!auth) return { title: 'Comprobando sincronización…', state: 'loading' };
+  if (auth.status !== 'CONNECTED') return { title: auth.status === 'CONNECTING' ? 'Conectando…' : 'Autorización requerida', state: 'warning' };
+  if (calendar?.syncing || queue?.counts.processing) return { title: 'Sincronizando', state: 'loading' };
+  if (!calendar || !queue || !cache) return { title: 'Estado de sincronización no disponible', state: 'warning' };
+  if (queue.counts.retry) return { title: 'Reintento programado', state: 'warning' };
+  if (queue.counts.pending) return { title: 'Sincronización pendiente', state: 'warning' };
+  if (queue.counts.failed) return { title: calendar.lastResult && calendar.lastResult.failed > 0 &&
+    calendar.lastResult.created + calendar.lastResult.alreadyExists + calendar.lastResult.restored > 0 ? 'Éxito parcial' : 'Error permanente', state: 'error' };
+  if (queue.counts.blocked) return { title: queue.errorCode === 'NO_SMART_TAB' || queue.errorCode === 'SESSION_EXPIRED' ||
+    queue.errorCode === 'AUTHENTICATION_REQUIRED' || queue.errorCode === 'SMART_PAGE_REQUIRED' ||
+    queue.errorCode === 'CONTENT_SCRIPT_UNAVAILABLE' ? 'Esperando SchoolPack' :
+    queue.errorCode === 'AUTHORIZATION_REQUIRED' || queue.errorCode === 'INSUFFICIENT_SCOPES' ||
+    queue.errorCode === 'AUTHORIZATION_DENIED' ? 'Autorización requerida' :
+    !calendar.linked || queue.errorCode === 'CONFIRM_DESTINATION' || queue.errorCode === 'ACCOUNT_LINK_REQUIRED' ||
+    queue.errorCode === 'CONTEXT_CHANGED' || queue.errorCode === 'ACCOUNT_CHANGED' ? 'Vinculación requerida' : 'Acción requerida', state: 'warning' };
+  if (calendar.error) return { title: 'Error de sincronización', state: 'error' };
+  if (!calendar.linked) return { title: 'Vinculación requerida', state: 'warning' };
+  if (calendar.lastResult && (calendar.lastResult.failed > 0 || calendar.lastResult.nextClass === 'failed' || calendar.lastResult.skipped > 0)) {
+    return { title: 'Éxito parcial', state: 'warning' };
+  }
+  if (!calendar.lastSuccessfulResult || !cache.data ||
+      !Number.isFinite(Date.parse(calendar.lastSuccessfulResult.syncedAt)) ||
+      !Number.isFinite(Date.parse(cache.data.fetchedAt)) ||
+      Date.parse(calendar.lastSuccessfulResult.syncedAt) < Date.parse(cache.data.fetchedAt)) {
+    return { title: 'Sincronización pendiente', state: 'warning' };
+  }
+  return { title: 'Todo sincronizado', state: 'ok' };
+}

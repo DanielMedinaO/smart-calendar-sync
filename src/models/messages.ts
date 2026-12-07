@@ -1,6 +1,21 @@
 import { SCHEDULE_PROGRESS_STATUSES, type ScheduleProgressStatus } from './schoolpack-status';
 import type { SmartClass } from './smart-class.model';
 import { isSmartErrorCode, type SmartErrorCode } from './smart-errors';
+import { GOOGLE_AUTH_STATUSES } from './google-auth.model';
+
+const DIAGNOSTIC_SYNC_CODES: ReadonlySet<string> = new Set([
+  'NETWORK', 'RATE_LIMIT', 'CONFIRM_DESTINATION', 'CONFIRM_CREATION', 'CONFIRM_LEGACY',
+  'LEGACY_CONFIRMATION_REQUIRED', 'ACCOUNT_LINK_REQUIRED', 'ACCOUNT_CHANGED', 'CONTEXT_CHANGED',
+  'STUDENT_IDENTITY_UNAVAILABLE', 'STALE_CLASSES', 'SYNC_ERROR', 'EVENT_SYNC_FAILED', 'UNEXPECTED_ERROR',
+  'INTERRUPTED', 'SYNC_IN_PROGRESS', 'NO_CLASSES', 'NO_FUTURE_CLASSES', 'REFRESH_FOR_ACCOUNT',
+  'INVALID_RESPONSE', 'CALENDAR_NOT_OWNED', 'INVALID_CALENDAR', 'RESTORE_UNVERIFIED',
+  'EVENT_CONFLICT', 'INCOMPLETE_CLASSES',
+]);
+
+export function isDiagnosticErrorCode(value: string): boolean {
+  return isSmartErrorCode(value) || (GOOGLE_AUTH_STATUSES as readonly string[]).includes(value) ||
+    DIAGNOSTIC_SYNC_CODES.has(value) || /^HTTP_[1-5][0-9]{2}$/.test(value);
+}
 
 export const MESSAGE_PING = 'PING';
 export const MESSAGE_PONG = 'PONG';
@@ -18,6 +33,7 @@ export const MESSAGE_GET_GOOGLE_AUTH_STATUS = 'GET_GOOGLE_AUTH_STATUS';
 export const MESSAGE_SYNC_GOOGLE_CALENDAR = 'SYNC_GOOGLE_CALENDAR';
 export const MESSAGE_GET_GOOGLE_CALENDAR_STATUS = 'GET_GOOGLE_CALENDAR_STATUS';
 export const MESSAGE_GET_LAST_SYNC_RESULT = 'GET_LAST_SYNC_RESULT';
+export const MESSAGE_GET_QUEUE_DIAGNOSTICS = 'GET_QUEUE_DIAGNOSTICS';
 export const MESSAGE_GET_STUDENT_IDENTITY = 'GET_STUDENT_IDENTITY';
 export const MESSAGE_UNLINK_ACCOUNTS = 'UNLINK_ACCOUNTS';
 export interface SyncGoogleCalendarMessage {
@@ -125,7 +141,8 @@ export type PopupToBackgroundMessage =
   | SyncGoogleCalendarMessage
   | UnlinkAccountsMessage
   | GetGoogleCalendarStatusMessage
-  | GetLastSyncResultMessage;
+  | GetLastSyncResultMessage
+  | { type: typeof MESSAGE_GET_QUEUE_DIAGNOSTICS };
 export type BackgroundToContentMessage = FetchSmartClassesMessage | GetStudentIdentityMessage;
 export type ExtensionMessage =
   | PopupToBackgroundMessage

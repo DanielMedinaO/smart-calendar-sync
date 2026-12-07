@@ -42,7 +42,7 @@ export function describeSmartStatus(response: SmartClassesResponse): SmartStatus
         state: 'error',
         label: 'Sesión expirada',
         notice:
-          'Tu sesión de SMART expiró. Inicia sesión nuevamente en SchoolPack y pulsa «Actualizar clases».',
+          'Tu sesión de SMART expiró. Inicia sesión nuevamente en SchoolPack y pulsa «Sincronizar ahora».',
         offerPortal: true,
       };
     case 'SMART_PAGE_REQUIRED':
@@ -129,7 +129,7 @@ export function describeCachedState(cache: CachedSmartClassesResponse, nowMs: nu
     status: {
       state: 'pending',
       label: 'Sin consultar',
-      notice: 'SchoolPack está abierto. Pulsa «Actualizar clases» para consultar tus clases.',
+      notice: 'SchoolPack está abierto. Pulsa «Sincronizar ahora» para consultar tus clases.',
       offerPortal: false,
     },
     stale: false,

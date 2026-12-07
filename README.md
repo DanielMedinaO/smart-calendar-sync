@@ -2,7 +2,7 @@
 
 Extensión de Chrome (Manifest V3) que sincroniza las clases de SchoolPack de la academia SMART con Google Calendar.
 
-> **Estado: v0.3.2, fase 4.1.1 en desarrollo.** Sincroniza automáticamente después de recuperar clases cuando Google y el destino están autorizados, y permite sincronizar manualmente. No realiza sincronizaciones periódicas, cancelaciones ni reconciliaciones.
+> **Estado: v0.3.2, cola recuperable en validación.** Sincroniza automáticamente después de recuperar clases cuando Google y el destino están autorizados, y permite sincronizar manualmente. No realiza consultas periódicas, cancelaciones ni reconciliaciones.
 
 ## Cómo funciona
 
@@ -12,15 +12,14 @@ Content script ─SMART_FETCH_STARTED──▶ Background  (concede o niega el �
 Content script ─SMART_FETCH_COMPLETED / SMART_FETCH_FAILED──▶ Background ──▶ chrome.storage.local
 Popup ──GET_CACHED_SMART_CLASSES──▶ Background (lee storage, sin consultar) · chrome.storage.onChanged
 
-Manual (botón «Actualizar clases»):
-Popup ──GET_SMART_CLASSES──▶ Background ──FETCH_SMART_CLASSES──▶ Content script (SchoolPack)
+Manual (botón «Sincronizar ahora»):
+Popup ──SYNC_GOOGLE_CALENDAR──▶ Cola del background ──FETCH_SMART_CLASSES──▶ Content script (SchoolPack)
                                                                    │ SchoolPackInitializer (botón Horario)
                                                                    │ SmartService: fetch same-origin + XmlParser
-Popup ◀──── SmartClassesResponse ◀──── Background ◀────────────────┘
-Popup ◀──── SMART_STATUS (progreso: INITIALIZING_SCHEDULE / SCHEDULE_READY) ── Content script
+Popup ◀──── resultado de sincronización ◀──── Background ◀────────┘
 ```
 
-1. El popup pide las clases al service worker (`GET_SMART_CLASSES`).
+1. El popup solicita una sincronización al service worker (`SYNC_GOOGLE_CALENDAR`); el trabajo consulta las clases mediante el flujo existente.
 2. El service worker busca pestañas del dominio `schoolpack.smart.edu.co` con `chrome.tabs.query` (prioriza la pestaña activa y las de `/idiomas/`) y pide la consulta al content script del frame principal (`FETCH_SMART_CLASSES`). El primero que responde decide el resultado.
 3. El content script, **antes de consultar**, prepara el calendario (ver «Inicialización del calendario»). Después ejecuta `GET /idiomas/aschedulerrequesthandler.aspx` con `credentials: 'same-origin'` (la sesión del usuario la adjunta el navegador; la extensión nunca la ve), con timeout de 15 s. El rango es del día 1 del mes actual al día 1 del mes siguiente en `America/Bogota`, calculado en cada consulta.
 4. El XML se interpreta con `DOMParser` en el content script (el service worker no tiene DOM). Las fechas sin offset se leen como hora de Colombia (UTC-05:00) y se normalizan a ISO 8601 (`2026-12-07T18:00:00-05:00`).
@@ -50,14 +49,17 @@ Popup ◀──── SMART_STATUS (progreso: INITIALIZING_SCHEDULE / SCHEDULE_R
 - `smartClassesOwner`: asociación entre clases verificadas y el `sub` de Google; no identifica al estudiante. Las consultas automáticas se guardan inicialmente sin esta asociación y solo se vinculan tras comprobar el destino autorizado y la identidad del estudiante.
 - `schoolpackHmacKey` y `authorizedSyncDestination`: clave aleatoria de la instalación y autorización local del destino, que contiene el `sub` y una huella HMAC-SHA256 del identificador del estudiante. El documento no se guarda en texto plano ni se envía a Google.
 - `autoSyncResult:<sub>` registra el último resultado automático para la cuenta, sin guardar tokens. Las preferencias anteriores `autoSyncPreference` y `autoSyncEnabled` se eliminan al iniciar el service worker y no bloquean la sincronización.
+- `syncQueue` contiene trabajos con un contexto de vinculación opaco, estado, número de intentos, próximo intento y código de error. No contiene clases, documentos, tokens ni confirmaciones.
 - Solo se sobrescriben las clases tras una inicialización, consulta y validación correctas (una lista vacía válida sí cuenta). Un error de sesión, inicialización, red o XML **nunca** borra las clases anteriores.
-- El enlace «Borrar datos locales» elimina las clases, el estado de consulta y su asociación con la cuenta; no elimina calendarios ni eventos.
+- El enlace «Borrar datos locales» elimina las clases, el estado de consulta, su asociación con la cuenta y los trabajos pendientes; no elimina calendarios ni eventos.
 
 ### Popup (0.3.2)
 
 Al abrir lee la caché (sin consultar), filtra las clases ya finalizadas, muestra la próxima y la fecha de la última consulta exitosa, y se actualiza con `chrome.storage.onChanged`. «SchoolPack» aparece como *Conectado* solo con una pestaña abierta y sin error en la última consulta; con SchoolPack cerrado o sesión expirada muestra las últimas clases conocidas con el aviso de que pueden estar desactualizadas.
 
 Google Calendar muestra su propio estado y errores, independientes de SchoolPack. «Conectar con Google» abre el flujo de Chrome y Google; no hay un selector de cuentas propio. La autorización continúa en el background si se cierra el popup, y el popup observa los cambios de estado al volver a abrirse.
+
+El engranaje abre Configuración, con estado de Google, destino, recordatorios actuales (24 horas y 30 minutos) y acciones confirmadas dentro del popup. Desconectar, desvincular y borrar datos locales no eliminan automáticamente los eventos de Google Calendar. Diagnóstico muestra la comunicación con el worker, el estado disponible y un resumen agregado de la cola y la alarma de vigilancia; permite copiarlo sin datos personales ni identificadores. Los trabajos completados y los intentos sin resultado persistido no tienen contador ni fecha disponibles y se indican como «No disponible».
 
 ### Sincronización manual con Google Calendar
 
@@ -82,9 +84,11 @@ Para diagnosticar un 401 persistente, la consola del service worker registra la 
 
 Primero completa una sincronización manual y confirma el destino y la creación del calendario. Desde ese momento la sincronización automática está activa para esa combinación de cuenta de Google y estudiante, sin otra confirmación. Puedes detenerla desconectando Google o desvinculando el destino.
 
-Al ingresar o recargar SchoolPack, o al pulsar **Actualizar clases**, el background sincroniza después de guardar y verificar una recuperación exitosa, sin abrir el popup ni repetir la consulta. Antes de escribir comprueba la autorización de Google de forma no interactiva, la vinculación, la identidad actual del estudiante y la antigüedad máxima de 15 minutos. Reutiliza el calendario existente y los identificadores deterministas de eventos; nunca confirma una creación ni abre una ventana OAuth automáticamente. Un error de Google no borra las clases guardadas.
+Al ingresar o recargar SchoolPack, el background sincroniza después de guardar y verificar una recuperación exitosa, sin abrir el popup ni repetir la consulta. Antes de escribir comprueba la autorización de Google de forma no interactiva, la vinculación, la identidad actual del estudiante y la antigüedad máxima de 15 minutos. Reutiliza el calendario existente y los identificadores deterministas de eventos; nunca confirma una creación ni abre una ventana OAuth automáticamente. Un error de Google no borra las clases guardadas.
 
-La sincronización manual y automática comparten la misma exclusión. Mientras una sincronización está activa se rechazan nuevas recuperaciones automáticas; si se solicita una sincronización manual durante una automática, espera a que termine y después realiza su propia consulta completa. Si una operación se interrumpe por el reinicio del service worker o se omite por concurrencia, será necesario realizar otra recuperación. La recuperación de operaciones interrumpidas está pendiente.
+La sincronización manual y automática pasa por un procesador compartido cuya cola se guarda en `chrome.storage.local`. Las solicitudes pendientes del mismo contexto se consolidan; una solicitud recibida durante un trabajo genera como máximo otra ejecución pendiente. El service worker recupera los trabajos interrumpidos y Chrome Alarms despierta los reintentos. Una alarma de vigilancia revisa la cola cada minuto para recuperar también interrupciones entre el guardado y la programación de la alarma; si no hay trabajos no consulta SchoolPack. Los fallos transitorios de red, límite de frecuencia y algunos errores 5xx se reintentan hasta seis veces con espera exponencial desde un minuto, respetando `Retry-After`. Otros errores quedan bloqueados o fallidos. Los reintentos vuelven a consultar SchoolPack y verifican la vinculación, la cuenta, la sesión y la vigencia antes de escribir; si falta la pestaña o la autorización, requieren intervención del usuario. Desconectar, desvincular o borrar datos cancela los trabajos pendientes.
+
+Las confirmaciones del usuario solo se conservan en memoria: si el service worker se reinicia antes de finalizar un trabajo sin destino vinculado, es necesario confirmar nuevamente. La cola nunca confirma por sí sola la creación de calendarios ni la recuperación de eventos antiguos. El popup muestra los estados agregados de la cola y el próximo reintento en Diagnóstico. Mientras una sincronización está activa, las nuevas recuperaciones automáticas de SchoolPack se siguen rechazando.
 
 Para comprobarla: tras la configuración manual, cierra el popup, recarga SchoolPack y verifica los eventos en el calendario secundario. Recarga de nuevo para comprobar que no se duplican; desvincula el destino y repite para comprobar que no se ejecuta. Si Google pide autorización o cambia el estudiante o la cuenta, reconecta o confirma el destino mediante una sincronización manual antes de continuar.
 
@@ -108,7 +112,7 @@ La consulta XML solo devuelve clases después de abrir el calendario con el bot�
 - **Single-flight:** solicitudes concurrentes comparten una única inicialización/consulta (un solo clic).
 - **Sin estado entre ejecuciones:** cada ejecución inspecciona el DOM vivo, así que recargas, navegación o cambio de sesión no dejan una inicialización «vigente» obsoleta.
 - Un fallo de inicialización se devuelve como error y **no** se consulta SMART: el popup solo muestra «No hay clases próximas» si inicialización y consulta terminaron bien.
-- Mientras inicializa, el popup muestra «Inicializando calendario de SMART...» y mantiene deshabilitado «Actualizar clases».
+- Mientras inicializa, el popup muestra «Inicializando calendario de SMART...» y mantiene deshabilitadas las acciones de sincronización.
 
 #### Pendiente de confirmar con el DOM real
 
@@ -162,21 +166,21 @@ npm run build
 
 ### Comprobar que funciona
 
-- Abre el popup: el indicador de diagnóstico debe mostrar *«comunicación con el background activa (PING/PONG)»* y el pie de página, la versión `v0.3.2`.
+- Abre el popup y entra en **Configuración → Diagnóstico**: el indicador debe mostrar *«comunicación con el background activa (PING/PONG)»* y el pie de página, la versión `v0.3.2`.
 - Entra en `https://schoolpack.smart.edu.co/idiomas/` y abre las DevTools: la consola debe mostrar `[Smart Calendar Sync] Content script loaded on SchoolPack.`
 
 ### Validar con una sesión real de SMART
 
 1. Recarga la extensión en `chrome://extensions` y **recarga (F5) las pestañas de SchoolPack ya abiertas** (el content script antiguo queda huérfano tras actualizar).
-2. Sin ninguna pestaña de SchoolPack: el popup debe mostrar «Sin pestaña abierta» y el botón **Abrir SchoolPack**.
+2. Sin ninguna pestaña de SchoolPack: el popup debe mostrar «SchoolPack cerrado» y el botón **Abrir SchoolPack**.
 3. Inicia sesión en SchoolPack y, **sin abrir el popup ni pulsar Horario**, espera unos segundos: la extensión abre el calendario sola. Abre el popup después: debe mostrar «Conectado», la próxima clase, «Más clases (n)» y «Última consulta exitosa» (sin hacer otra consulta).
    - Mientras el popup está abierto y se recupera, debe mostrar «Inicializando calendario de SMART...» y actualizarse solo al terminar.
    - Con dos pestañas de SchoolPack recién cargadas, en Network solo una debe pedir `aschedulerrequesthandler.aspx`.
    - Cierra todas las pestañas de SchoolPack: el popup conserva las clases con el aviso «pueden estar desactualizadas» y SchoolPack deja de aparecer como conectado.
    - Con el calendario abierto manualmente antes, no debe hacer un segundo clic y debe dejarlo abierto.
    - Si falla, anota el código de error mostrado y la consola de la pestaña (`[Smart Calendar Sync]`).
-4. Pulsa **Actualizar clases** (se deshabilita mientras consulta).
-5. Cierra la sesión en SchoolPack y pulsa **Actualizar clases**: debe pedir iniciar sesión de nuevo («Sesión expirada»), no mostrar «sin clases».
+4. Con Google conectado, pulsa **Sincronizar ahora** (se deshabilita mientras procesa).
+5. Cierra la sesión en SchoolPack y pulsa **Sincronizar ahora**: debe pedir iniciar sesión de nuevo, no mostrar «sin clases».
 6. En DevTools de la pestaña → Network, comprueba una sola petición a `aschedulerrequesthandler.aspx` con `from`/`to` del mes actual.
 
 ## Scripts
@@ -260,7 +264,7 @@ El proyecto y el Client ID pertenecen al desarrollador y solo identifican **la a
 
 Para sincronizar, si Chrome informa los scopes concedidos deben incluir ambos scopes solicitados, y UserInfo debe devolver `sub`. Un 401 invalida el token y permite una nueva solicitud no interactiva; las operaciones seguras tienen reintentos limitados. La creación del calendario no se reintenta ante errores ambiguos.
 
-Los límites de frecuencia transitorios de Google se distinguen de los límites diarios, la cuota y la falta de permisos. Si Google devuelve `Retry-After`, la operación no se reintenta inmediatamente y el error conserva el intervalo indicado. **Todavía no existe una cola persistente:** el intervalo no programa por sí solo un reintento tras cerrar o reiniciar el service worker.
+Los límites de frecuencia transitorios de Google se distinguen de los límites diarios, la cuota y la falta de permisos. `Retry-After` se respeta también al programar el reintento persistente. La recuperación necesita una sesión disponible en SchoolPack; no sustituye la validación manual en Chrome con cuentas reales.
 
 **Desconectar** desactiva la conexión local y limpia la caché y preferencias de Chrome Identity para la extensión; no borra calendarios ni eventos y no equivale a revocar el consentimiento en Google. Para revocarlo, el usuario debe retirar el acceso de la aplicación en [las conexiones de terceros de su cuenta de Google](https://myaccount.google.com/connections).
 
@@ -273,7 +277,7 @@ Los límites de frecuencia transitorios de Google se distinguen de los límites 
 
 ## Seguridad y permisos
 
-- Permisos: `storage` (caché local), `identity` (OAuth con Google) y `host_permissions` para `https://schoolpack.smart.edu.co/*` y `https://www.googleapis.com/*` (Calendar y UserInfo). No se piden `cookies`, `tabs` ni acceso a todos los sitios. Los únicos scopes son `openid` y `calendar.app.created`.
+- Permisos: `storage` (caché y cola local), `identity` (OAuth con Google), `alarms` (recuperación de trabajos) y `host_permissions` para `https://schoolpack.smart.edu.co/*` y `https://www.googleapis.com/*` (Calendar y UserInfo). No se piden `cookies`, `tabs` ni acceso a todos los sitios. Los únicos scopes son `openid` y `calendar.app.created`.
 - El content script solo se inyecta en `https://schoolpack.smart.edu.co/idiomas/*`, solo en el frame principal, y solo responde a mensajes de este background.
 - Los mensajes de SchoolPack no admiten URLs: el endpoint es una constante. Los únicos clics automatizados en SchoolPack son sobre el botón Horario y el cierre de ese mismo calendario; la extensión no reserva, cancela ni modifica clases.
 - No se leen cookies ni se almacenan contraseñas; Chrome Identity administra los tokens y su expiración. No se guardan tokens en storage ni se envían al popup o content script, y no se imprimen. Las clases se guardan solo en `chrome.storage.local` (sin `notes` ni XML) y se pueden borrar desde el popup; no se imprimen respuestas XML, no se cargan scripts remotos ni hay consultas periódicas (solo una recuperación por carga de página).

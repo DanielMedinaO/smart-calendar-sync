@@ -4,6 +4,7 @@ import { isSmartErrorCode, type SmartErrorCode } from './smart-errors';
 export const STORAGE_SCHEMA_VERSION = 1;
 export const STORAGE_KEY_CLASSES = 'smartClasses';
 export const STORAGE_KEY_FETCH_STATE = 'smartFetchState';
+export const STORAGE_KEY_SYNC_QUEUE = 'syncQueue';
 
 /** Only what the UI and the future calendar sync need; the raw `notes` text is not kept. */
 export type StoredSmartClass = Omit<SmartClass, 'notes'>;

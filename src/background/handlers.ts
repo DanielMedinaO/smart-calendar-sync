@@ -1,4 +1,6 @@
 import {
+  MESSAGE_GET_QUEUE_DIAGNOSTICS,
+  isDiagnosticErrorCode,
   isClearSmartDataMessage,
   isConnectGoogleMessage,
   isDisconnectGoogleMessage,
@@ -18,11 +20,13 @@ import {
 import type { CachedSmartClassesResponse } from '../models/storage.model';
 import { SMART_ORIGIN } from '../services/smart-constants';
 import { isSmartTabUrl, requestSmartClassesWithContext, requestStudentDocument, type TabsApi } from '../services/smart-tabs.service';
-import { StoragePersistenceError, type StorageService } from '../services/storage.service';
+import { StoragePersistenceError, type StorageArea, type StorageService } from '../services/storage.service';
 import type { GoogleAuthService } from '../services/google-auth.service';
 import type { GoogleCalendarSyncService, SyncFetchResult } from '../services/google-calendar-sync.service';
 import type { AccountLinkingService } from '../services/account-linking.service';
 import { GoogleCalendarError } from '../services/google-calendar.service';
+import { SyncQueueService, type QueueAlarm, type QueueOutcome, type SyncJob } from '../services/sync-queue.service';
+import type { SyncResponse } from '../models/google-calendar.model';
 import { logger } from '../utils/logger';
 
 export interface BackgroundDeps {
@@ -35,6 +39,9 @@ export interface BackgroundDeps {
   extensionId: string;
   /** `chrome.runtime.getURL('')`: prefix of every page of this extension. */
   extensionBaseUrl: string;
+  alarms?: QueueAlarm;
+  getQueueAlarms?: () => Promise<boolean>;
+  queueStorage?: StorageArea;
 }
 
 export interface MessageSenderInfo {
@@ -171,6 +178,80 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
     return manualFetch;
   }
 
+  type QueueAction =
+    | { kind: 'manual'; confirmCreation: boolean; confirmDestination: boolean; confirmLegacy: boolean }
+    | { kind: 'automatic'; fetched: SyncFetchResult };
+  const retryable = new Set(['NETWORK', 'RATE_LIMIT', 'HTTP_500', 'HTTP_502', 'HTTP_503', 'HTTP_504']);
+  const blocked = new Set(['CONFIRM_DESTINATION', 'CONFIRM_CREATION', 'CONFIRM_LEGACY', 'LEGACY_CONFIRMATION_REQUIRED',
+    'AUTHORIZATION_REQUIRED', 'AUTHORIZATION_DENIED', 'INSUFFICIENT_SCOPES', 'ACCOUNT_LINK_REQUIRED',
+    'ACCOUNT_CHANGED', 'CONTEXT_CHANGED', 'NO_SMART_TAB', 'SESSION_EXPIRED', 'AUTHENTICATION_REQUIRED',
+    'CONTENT_SCRIPT_UNAVAILABLE', 'SMART_PAGE_REQUIRED', 'STUDENT_IDENTITY_UNAVAILABLE', 'STALE_CLASSES']);
+  const queue = deps.alarms && deps.calendarSync && deps.linking
+    ? new SyncQueueService<SyncResponse, QueueAction>(storageArea(), deps.alarms, executeJob)
+    : undefined;
+
+  function storageArea() {
+    if (!deps.queueStorage) throw new Error('No se configuró el almacenamiento de la cola.');
+    return deps.queueStorage;
+  }
+
+  async function currentContext(create = true): Promise<string | null> {
+    const destination = await deps.linking?.get();
+    return destination ? await deps.linking!.context(destination, create) : null;
+  }
+
+  async function executeJob(job: SyncJob, action: QueueAction | undefined): Promise<QueueOutcome<SyncResponse>> {
+    const sync = deps.calendarSync!;
+    const linking = deps.linking!;
+    const fail = (code: string, message: string): QueueOutcome<SyncResponse> =>
+      ({ value: { ok: false, code, message }, disposition: 'blocked', code });
+    const destination = await linking.get();
+    if (job.context === null && action?.kind !== 'manual') {
+      return fail('ACCOUNT_LINK_REQUIRED', 'Confirma nuevamente el destino antes de sincronizar.');
+    }
+    if (job.context !== null) {
+      if (!destination || await linking.context(destination, false) !== job.context) {
+        return fail('CONTEXT_CHANGED', 'La vinculación cambió. Confirma el destino antes de sincronizar.');
+      }
+    }
+    const refresh = async (): Promise<SyncFetchResult> => {
+      if (job.context !== null && await currentContext() !== job.context) {
+        throw new GoogleCalendarError('CONTEXT_CHANGED', 'La vinculación cambió antes de consultar SchoolPack.');
+      }
+      if (action?.kind === 'automatic') {
+        const destination = await linking.get();
+        const fetched = action.fetched;
+        if (!destination || destination.studentFingerprint !== fetched.studentFingerprint ||
+            (await deps.googleAuth.getIdentityContext()).sub !== destination.googleSub || !await fetched.verifyStudent()) {
+          throw new GoogleCalendarError('CONTEXT_CHANGED', 'La sesión de SchoolPack cambió o no está disponible.');
+        }
+        if (!fetched.response.success) throw new GoogleCalendarError('SYNC_ERROR', 'No hay clases válidas.');
+        await storage.saveClassOwner(destination.googleSub, fetched.response.fetchedAt, fetched.response.classes);
+        return fetched;
+      }
+      return runManualFetch();
+    };
+    const response = action?.kind === 'manual'
+      ? await sync.sync(action.confirmCreation, action.confirmDestination, refresh, deps.syncProgress, action.confirmLegacy)
+      : await sync.syncAutomatic(refresh);
+    if (action?.kind !== 'manual' && destination) {
+      await storage.saveAutoSyncResult(destination.googleSub, response);
+    }
+    const context = job.context === null ? await currentContext() : null;
+    const addedContext = context ? { context } : {};
+    if (response.ok) {
+      const failure = response.result.retryableError;
+      if (failure) return { value: response, disposition: 'retry', code: failure.code,
+        ...(failure.retryAfterMs !== undefined ? { retryAfterMs: failure.retryAfterMs } : {}), ...addedContext };
+      return { value: response, disposition: response.result.failed || response.result.nextClass === 'failed' ? 'failed' : 'success',
+        code: 'EVENT_SYNC_FAILED', ...addedContext };
+    }
+    const code = response.retryableCode ?? response.code;
+    return { value: response, disposition: retryable.has(code) ? 'retry' : blocked.has(code) ? 'blocked' : 'failed',
+      code: /^[A-Z0-9_]{1,80}$/.test(code) ? code : 'SYNC_ERROR',
+      ...(response.retryAfterMs !== undefined ? { retryAfterMs: response.retryAfterMs } : {}), ...addedContext };
+  }
+
   async function readCache(): Promise<CachedSmartClassesResponse> {
     const [data, fetchState] = await Promise.all([storage.getData(), storage.getFetchState()]);
     let smartTabOpen = false;
@@ -189,6 +270,11 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
       const destination = await linking.get();
       if (!destination) return;
       if (destination.studentFingerprint !== fetched.studentFingerprint) return;
+      if (queue) {
+        const context = await linking.context(destination, true);
+        if (context) await queue.enqueue(context, { kind: 'automatic', fetched });
+        return;
+      }
       const result = await deps.calendarSync.syncAutomatic(async () => {
         if (!await linking.matches(destination)) {
           throw new GoogleCalendarError('ACCOUNT_LINK_REQUIRED', 'El destino ya no está autorizado.');
@@ -295,33 +381,69 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
     return ok;
   }
 
-  return (message: unknown, sender: MessageSenderInfo): Promise<unknown> | undefined => {
+  const handle = (message: unknown, sender: MessageSenderInfo): Promise<unknown> | undefined => {
     if (sender.id !== deps.extensionId) return undefined;
 
+    if (typeof message === 'object' && message !== null && 'type' in message &&
+        message.type === MESSAGE_GET_QUEUE_DIAGNOSTICS) {
+      return fromPopup(sender) && queue ? (async () => {
+        const summary = await queue.summary();
+        return { ...summary, errorCode: summary.errorCode && isDiagnosticErrorCode(summary.errorCode) ? summary.errorCode : null,
+          alarms: deps.getQueueAlarms ? await deps.getQueueAlarms() : null };
+      })() : undefined;
+    }
     if (isConnectGoogleMessage(message)) {
       return fromPopup(sender) ? deps.googleAuth.connect() : undefined;
     }
     if (isDisconnectGoogleMessage(message)) {
-      return fromPopup(sender) ? deps.googleAuth.disconnect() : undefined;
+      return fromPopup(sender) ? deps.googleAuth.disconnect().then(async (state) => {
+        if (state.status === 'DISCONNECTED') await queue?.cancelWaiting();
+        return state;
+      }) : undefined;
     }
     if (isGetGoogleAuthStatusMessage(message)) {
       return fromPopup(sender) ? deps.googleAuth.getConnectionStatus() : undefined;
     }
     if (isSyncGoogleCalendarMessage(message)) {
       return fromPopup(sender) && deps.calendarSync
-        ? deps.calendarSync.sync(message.confirmCreation, message.confirmDestination, runManualFetch, deps.syncProgress, message.confirmLegacy === true)
+        ? queue ? (async () => {
+          const context = await currentContext();
+          const queued = await queue.enqueue(context, {
+            kind: 'manual',
+            confirmCreation: message.confirmCreation, confirmDestination: message.confirmDestination,
+            confirmLegacy: message.confirmLegacy === true,
+          }, 1);
+          return queued.result ?? { ok: false, code: 'SYNC_PENDING', message: 'La sincronización quedó pendiente.' };
+        })() : deps.calendarSync.sync(message.confirmCreation, message.confirmDestination, runManualFetch, deps.syncProgress, message.confirmLegacy === true)
         : undefined;
     }
     if (isUnlinkAccountsMessage(message)) {
       if (!fromPopup(sender) || !deps.linking) return undefined;
-      if (deps.calendarSync?.syncing || manualFetch) return Promise.resolve({ ok: false });
+      if (deps.calendarSync?.syncing || manualFetch || queue?.busy) return Promise.resolve({ ok: false });
       deps.calendarSync?.clearPendingDestination();
-      return deps.linking.unlink().then(() => storage.clearClassOwner()).then(() => ({ ok: true }));
+      return (async () => {
+        await queue?.cancelWaiting();
+        await deps.linking!.unlink();
+        await storage.clearClassOwner();
+        return { ok: true };
+      })();
     }
     if (isGetGoogleCalendarStatusMessage(message) || isGetLastSyncResultMessage(message)) {
       return fromPopup(sender) && deps.calendarSync
-        ? deps.calendarSync.status().then((status) => isGetLastSyncResultMessage(message)
-          ? { result: status.lastResult, error: status.error } : status)
+        ? (async () => {
+          const status = await deps.calendarSync!.status();
+          const queueState = await queue?.stateFor(await currentContext(false));
+          const messages = {
+            pending: 'Sincronización pendiente.',
+            retry: 'Hay una sincronización pendiente de reintento.',
+            blocked: 'La sincronización necesita tu atención.',
+            failed: 'No se pudo completar la sincronización.',
+          };
+          if (queueState === 'processing') status.syncing = true;
+          else if (queueState) status.error = messages[queueState];
+          return isGetLastSyncResultMessage(message)
+            ? { result: status.lastResult, error: status.error } : status;
+        })()
         : undefined;
     }
 
@@ -340,8 +462,12 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
     }
     if (isClearSmartDataMessage(message)) {
       if (!fromExtensionPage(sender)) return undefined;
-      if (deps.calendarSync?.syncing || manualFetch) return Promise.resolve({ ok: false });
-      return storage.clear().then(() => ({ ok: true }));
+      if (deps.calendarSync?.syncing || manualFetch || queue?.busy) return Promise.resolve({ ok: false });
+      return (async () => {
+        await queue?.cancelWaiting();
+        await storage.clear();
+        return { ok: true };
+      })();
     }
 
     const tabId = smartTabId(sender);
@@ -352,4 +478,5 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
     }
     return undefined;
   };
+  return Object.assign(handle, { queue });
 }

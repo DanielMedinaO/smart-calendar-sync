@@ -34,6 +34,7 @@ export interface SyncResult {
   calendarId: string;
   nextClass: 'created' | 'alreadyExists' | 'restored' | 'failed' | null;
   errors: string[];
+  retryableError?: { code: string; retryAfterMs?: number };
 }
 
 export interface CalendarAccountState {
@@ -58,7 +59,7 @@ export interface LastSyncResultResponse {
 
 export type SyncResponse =
   | { ok: true; result: SyncResult }
-  | { ok: false; code: string; message: string };
+  | { ok: false; code: string; message: string; retryAfterMs?: number; retryableCode?: string };
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
 
@@ -67,7 +68,11 @@ export function isSyncResult(value: unknown): value is SyncResult {
     (key) => typeof value[key] === 'number' && Number.isInteger(value[key]) && Number(value[key]) >= 0,
   ) && typeof value.syncedAt === 'string' && typeof value.calendarId === 'string' &&
     (value.nextClass === null || value.nextClass === 'created' || value.nextClass === 'alreadyExists' || value.nextClass === 'restored' || value.nextClass === 'failed') &&
-    Array.isArray(value.errors) && value.errors.every((error: unknown) => typeof error === 'string');
+    Array.isArray(value.errors) && value.errors.every((error: unknown) => typeof error === 'string') &&
+    (value.retryableError === undefined || (isRecord(value.retryableError) &&
+      typeof value.retryableError.code === 'string' &&
+      (value.retryableError.retryAfterMs === undefined ||
+        (typeof value.retryableError.retryAfterMs === 'number' && Number.isFinite(value.retryableError.retryAfterMs) && value.retryableError.retryAfterMs >= 0))));
 }
 
 export function isCalendarResource(value: unknown): value is CalendarResource {
@@ -93,5 +98,8 @@ export function isCalendarStatus(value: unknown): value is CalendarStatus {
 
 export function isSyncResponse(value: unknown): value is SyncResponse {
   return isRecord(value) && (value.ok === true ? isSyncResult(value.result) :
-    value.ok === false && typeof value.code === 'string' && typeof value.message === 'string');
+    value.ok === false && typeof value.code === 'string' && typeof value.message === 'string' &&
+    (value.retryableCode === undefined || typeof value.retryableCode === 'string') &&
+    (value.retryAfterMs === undefined || (typeof value.retryAfterMs === 'number' &&
+      Number.isFinite(value.retryAfterMs) && value.retryAfterMs >= 0)));
 }

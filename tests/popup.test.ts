@@ -30,7 +30,7 @@ describe('renderClass', () => {
     expect(text).toMatch(/7:30\s*p\.\s*m\./);
     expect(text).toContain('1 h 30 min');
     expect(text).toContain('SEDE UNO');
-    expect(text).toContain('Por asignar');
+    expect(text).not.toContain('Por asignar');
     expect(text).not.toContain('Salón');
   });
 
