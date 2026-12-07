@@ -2,12 +2,12 @@ import type { CalendarAccountState, CalendarStatus, SyncResponse, SyncResult } f
 import type { StoredSmartClass } from '../models/storage.model';
 import type { SmartClassesResponse } from '../models/messages';
 import { mapCalendarEvent } from '../utils/calendar-event.mapper';
-import { parseSmartDateTime } from '../utils/date';
+import { getCurrentMonthRange, isWithinRange, parseSmartDateTime } from '../utils/date';
 import { logger } from '../utils/logger';
 import { GoogleAuthError, GoogleAuthService } from './google-auth.service';
 import { AccountLinkingService, type SyncDestination } from './account-linking.service';
 import { GoogleCalendarError, GoogleCalendarService } from './google-calendar.service';
-import { StorageService } from './storage.service';
+import { canonicalStorageValue, StorageService } from './storage.service';
 
 const MAX_AGE_MS = 15 * 60_000;
 const blank = (): CalendarAccountState => ({ calendar: null, creationPending: false, lastResult: null, lastSuccessfulResult: null });
@@ -26,6 +26,7 @@ export class GoogleCalendarSyncService {
   #runningAutomatic = false;
   #pendingManual: Promise<SyncResponse> | undefined;
   #pendingDestination: SyncDestination | undefined;
+  #pendingLegacy: { context: string; calendarId: string; eventId: string; etag?: string } | undefined;
 
   constructor(auth: GoogleAuthService, calendar: GoogleCalendarService, storage: StorageService, linking: AccountLinkingService) {
     this.#auth = auth;
@@ -36,7 +37,7 @@ export class GoogleCalendarSyncService {
 
   get syncing(): boolean { return !!this.#running || !!this.#pendingManual; }
 
-  clearPendingDestination(): void { this.#pendingDestination = undefined; }
+  clearPendingDestination(): void { this.#pendingDestination = undefined; this.#pendingLegacy = undefined; }
 
   async status(): Promise<CalendarStatus> {
     try {
@@ -62,8 +63,8 @@ export class GoogleCalendarSyncService {
   }
 
   sync(confirmCreation: boolean, confirmDestination: boolean, refresh: () => Promise<SyncFetchResult>,
-    progress?: (phase: string) => void): Promise<SyncResponse> {
-    return this.#start(confirmCreation, confirmDestination, refresh, false, progress);
+    progress?: (phase: string) => void, confirmLegacy = false): Promise<SyncResponse> {
+    return this.#start(confirmCreation, confirmDestination, refresh, false, progress, confirmLegacy);
   }
 
   syncAutomatic(refresh: () => Promise<SyncFetchResult>): Promise<SyncResponse> {
@@ -71,7 +72,7 @@ export class GoogleCalendarSyncService {
   }
 
   #start(confirmCreation: boolean, confirmDestination: boolean, refresh: () => Promise<SyncFetchResult>,
-    automatic: boolean, progress?: (phase: string) => void): Promise<SyncResponse> {
+    automatic: boolean, progress?: (phase: string) => void, confirmLegacy = false): Promise<SyncResponse> {
     if (automatic && this.#running) return Promise.resolve({
       ok: false, code: 'SYNC_IN_PROGRESS', message: 'Ya hay una sincronización en curso.',
     });
@@ -81,13 +82,13 @@ export class GoogleCalendarSyncService {
       const queued = current.then(() => {
         if (this.#running === current) this.#running = undefined;
         this.#pendingManual = undefined;
-        return this.#start(confirmCreation, confirmDestination, refresh, false, progress);
+        return this.#start(confirmCreation, confirmDestination, refresh, false, progress, confirmLegacy);
       });
       this.#pendingManual = queued;
       return queued;
     }
     if (this.#running) return this.#running;
-    const pending = this.#run(confirmCreation, confirmDestination, refresh, progress, automatic).catch(async (error: unknown): Promise<SyncResponse> => {
+    const pending = this.#run(confirmCreation, confirmDestination, refresh, progress, automatic, confirmLegacy).catch(async (error: unknown): Promise<SyncResponse> => {
       const code = error instanceof GoogleCalendarError ? error.code : error instanceof GoogleAuthError ? error.status : 'SYNC_ERROR';
       if (code !== 'CONFIRM_DESTINATION' && code !== 'CONFIRM_CREATION') this.#pendingDestination = undefined;
       if (error instanceof GoogleCalendarError && (error.code === 'ACCOUNT_CHANGED' || error.code === 'CONTEXT_CHANGED')) {
@@ -105,7 +106,9 @@ export class GoogleCalendarSyncService {
   }
 
   async #run(confirmCreation: boolean, confirmDestination: boolean, refresh: () => Promise<SyncFetchResult>,
-    progress?: (phase: string) => void, automatic = false): Promise<SyncResponse> {
+    progress?: (phase: string) => void, automatic = false, confirmLegacy = false): Promise<SyncResponse> {
+    const confirmedLegacy = !automatic && confirmLegacy ? this.#pendingLegacy : undefined;
+    if (!automatic) this.#pendingLegacy = undefined;
     progress?.('Verificando cuenta de Google...');
     const { sub } = await this.#auth.getIdentityContext();
     logger.info('identidad_google=true');
@@ -182,6 +185,8 @@ export class GoogleCalendarSyncService {
     if (!await this.#storage.classesBelongTo(sub, data.fetchedAt)) {
       throw new GoogleCalendarError('REFRESH_FOR_ACCOUNT', 'No se pudo asociar la consulta con la cuenta de Google. Comprueba la conexión y vuelve a sincronizar.');
     }
+    const syncContext = await this.#linking.context(destination, true);
+    if (!syncContext) throw new GoogleCalendarError('CONTEXT_CHANGED', 'La vinculación cambió. Vuelve a sincronizar.');
     logger.info(`validacion=true clases=${data.classes.length}`);
     let skipped = 0;
     const candidates: StoredSmartClass[] = [];
@@ -191,17 +196,21 @@ export class GoogleCalendarSyncService {
       else candidates.push(item);
     }
     candidates.sort((a, b) => Date.parse(a.startTime) - Date.parse(b.startTime));
-    const events: { event: Awaited<ReturnType<typeof mapCalendarEvent>>; isNext: boolean }[] = [];
+    const events: { event: Awaited<ReturnType<typeof mapCalendarEvent>>; item: StoredSmartClass; isNext: boolean }[] = [];
     let nextInvalid = false;
     for (const [index, item] of candidates.entries()) {
-      try { events.push({ event: await mapCalendarEvent(item), isNext: index === 0 }); } catch {
+      try {
+        const event = await mapCalendarEvent(item);
+        event.extendedProperties.private.syncContext = syncContext;
+        events.push({ event, item, isNext: index === 0 });
+      } catch {
         skipped++;
         if (index === 0) nextInvalid = true;
       }
     }
     if (!events.length) throw new GoogleCalendarError('NO_FUTURE_CLASSES', 'No hay clases futuras válidas para sincronizar.');
     const verifyDestination = async (): Promise<void> => {
-      if (!await fetched.verifyStudent() || !await this.#linking.matches(destination)) {
+      if (!await fetched.verifyStudent() || await this.#linking.context(destination, false) !== syncContext) {
         await this.#linking.unlink();
         await this.#storage.clearClassOwner();
         throw new GoogleCalendarError('CONTEXT_CHANGED', 'La sesión de SchoolPack cambió o no está disponible. Vuelve a sincronizar.');
@@ -215,18 +224,18 @@ export class GoogleCalendarSyncService {
     await verifyDestination();
     progress?.('Preparando calendario...');
     const calendar = await this.#calendar.ensureCalendarExists(sub, confirmCreation);
-    const result: SyncResult = { created: 0, alreadyExists: 0, failed: 0, skipped,
+    const result: SyncResult = { created: 0, alreadyExists: 0, restored: 0, failed: 0, skipped,
       syncedAt: new Date().toISOString(), calendarId: calendar.id, nextClass: nextInvalid ? 'failed' : null, errors: [] };
     let account = await this.#storage.getCalendarAccount(sub) ?? blank();
     progress?.('Sincronizando eventos...');
-    for (const { event, isNext } of events) {
+    for (const { event, item, isNext } of events) {
       await verifyDestination();
       const current = await this.#storage.getData();
-      if (!current || JSON.stringify(current) !== JSON.stringify(data) ||
+      if (!current || canonicalStorageValue(current) !== canonicalStorageValue(data) ||
           !await this.#storage.classesBelongTo(sub, data.fetchedAt)) {
         throw new GoogleCalendarError('CONTEXT_CHANGED', 'Las clases cambiaron durante la sincronización. Vuelve a intentarlo.');
       }
-      let outcome: 'created' | 'alreadyExists' | 'failed';
+      let outcome: 'created' | 'alreadyExists' | 'restored' | 'failed';
       try {
         await this.#calendar.createEvent(sub, calendar.id, event);
         result.created++;
@@ -236,20 +245,64 @@ export class GoogleCalendarSyncService {
         if (error instanceof GoogleCalendarError && error.code === 'ACCOUNT_CHANGED') throw error;
         if (error instanceof GoogleCalendarError && error.status === 409) {
           try {
-            const existing = await this.#calendar.getEvent(sub, calendar.id, event.id);
-            const properties = existing.extendedProperties?.private;
-            if (existing.id !== event.id || existing.status === 'cancelled' || properties?.managedBy !== 'smart-calendar-sync' ||
-                properties.source !== 'schoolpack' || properties.fingerprint !== event.id) {
-              throw new GoogleCalendarError('CONFLICT', 'Existe un evento con el mismo identificador que no pertenece a esta sincronización.');
+            for (let attempt = 0; ; attempt++) {
+              const existing = await this.#calendar.getEvent(sub, calendar.id, event.id);
+              const properties = existing.extendedProperties?.private;
+              if (existing.id !== event.id || existing.recurringException ||
+                  properties?.managedBy !== 'smart-calendar-sync' || properties.source !== 'schoolpack' ||
+                  properties.fingerprint !== event.extendedProperties.private.fingerprint ||
+                  properties.schemaVersion !== event.extendedProperties.private.schemaVersion ||
+                  (properties.syncContext !== undefined && properties.syncContext !== syncContext) ||
+                  !['confirmed', 'cancelled'].includes(existing.status ?? '')) {
+                throw new GoogleCalendarError('EVENT_CONFLICT', 'Conflicto de evento: procedencia, fingerprint o estado insuficientes o diferentes; no se modificó.');
+              }
+              await verifyDestination();
+              const latest = await this.#storage.getData();
+              const latestAccount = await this.#storage.getCalendarAccount(sub);
+              const currentAge = Date.now() - fetchedAtMs;
+              const range = getCurrentMonthRange(new Date(fetchedAtMs));
+              const start = parseSmartDateTime(item.startTime);
+              const responseClasses = fetched.response.classes.map(({ notes: _notes, ...rest }) => rest);
+              if (!latest || canonicalStorageValue(latest) !== canonicalStorageValue(data) ||
+                  !await this.#storage.classesBelongTo(sub, data.fetchedAt) || latestAccount?.calendar?.id !== calendar.id ||
+                  currentAge < 0 || currentAge > MAX_AGE_MS || !start || start.epochMs < Date.now() ||
+                  latest.queryRange.from !== range.from || latest.queryRange.to !== range.to ||
+                  !isWithinRange(start.epochMs, range) || canonicalStorageValue(responseClasses) !== canonicalStorageValue(latest.classes)) {
+                throw new GoogleCalendarError('CONTEXT_CHANGED', 'La consulta, la clase o el calendario cambiaron o están desactualizados. Vuelve a sincronizar.');
+              }
+              if (existing.status === 'confirmed') {
+                result.alreadyExists++;
+                outcome = 'alreadyExists';
+                break;
+              }
+              if (fetched.response.skippedCount !== 0) {
+                throw new GoogleCalendarError('INCOMPLETE_CLASSES', 'La consulta de SchoolPack está incompleta; no se restauró el evento.');
+              }
+              if (properties.syncContext === undefined &&
+                  (!confirmedLegacy || confirmedLegacy.context !== syncContext || confirmedLegacy.calendarId !== calendar.id ||
+                    confirmedLegacy.eventId !== event.id || confirmedLegacy.etag !== existing.etag)) {
+                if (!automatic) this.#pendingLegacy = { context: syncContext, calendarId: calendar.id, eventId: event.id, etag: existing.etag };
+                throw new GoogleCalendarError(automatic ? 'LEGACY_CONFIRMATION_REQUIRED' : 'CONFIRM_LEGACY',
+                  `El evento antiguo ${event.summary} (${event.start.dateTime}) coincide con la clase actual, pero no se puede demostrar su vinculación anterior. Confirma su recuperación para asociarlo al destino actual.`);
+              }
+              try {
+                await this.#calendar.restoreEvent(sub, calendar.id, event, existing);
+                result.restored++;
+                outcome = 'restored';
+                break;
+              } catch (restoreError) {
+                if (restoreError instanceof GoogleCalendarError && restoreError.status === 412 && attempt === 0) continue;
+                throw restoreError;
+              }
             }
-            result.alreadyExists++;
-            outcome = 'alreadyExists';
           } catch (conflict) {
             if (conflict instanceof GoogleAuthError) throw conflict;
-            if (conflict instanceof GoogleCalendarError && conflict.code === 'ACCOUNT_CHANGED') throw conflict;
+            if (conflict instanceof GoogleCalendarError &&
+                ['ACCOUNT_CHANGED', 'CONTEXT_CHANGED', 'CONFIRM_LEGACY', 'LEGACY_CONFIRMATION_REQUIRED'].includes(conflict.code)) throw conflict;
             result.failed++;
             outcome = 'failed';
-            result.errors.push(conflict instanceof Error ? conflict.message : 'No se pudo verificar el conflicto.');
+            result.errors.push(conflict instanceof GoogleCalendarError ? `${conflict.code}: ${conflict.message}` :
+              conflict instanceof Error ? conflict.message : 'No se pudo verificar el conflicto.');
           }
         } else {
           result.failed++;
@@ -262,14 +315,12 @@ export class GoogleCalendarSyncService {
       account = { ...account, lastResult: { ...result, errors: [...result.errors] } };
       await this.#storage.saveCalendarAccount(sub, account);
     }
-    if (result.failed === 0) {
+    await verifyDestination();
+    if (result.failed === 0 && result.nextClass !== 'failed') {
       account = { ...account, lastSuccessfulResult: result };
       await this.#storage.saveCalendarAccount(sub, account);
     }
-    if ((await this.#auth.getIdentityContext()).sub !== sub) {
-      throw new GoogleCalendarError('ACCOUNT_CHANGED', 'La cuenta de Google cambió durante la sincronización. Actualiza las clases.');
-    }
-    progress?.('Sincronización completada.');
+    progress?.(result.failed === 0 && result.nextClass !== 'failed' ? 'Sincronización completada.' : 'Sincronización con errores.');
     this.#pendingDestination = undefined;
     return { ok: true, result };
   }

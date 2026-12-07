@@ -42,7 +42,7 @@ describe('manual Calendar synchronization in the popup', () => {
   it('confirms the destination and calendar creation inside the popup', async () => {
     document.body.innerHTML = /<body>([\s\S]*)<\/body>/.exec(indexHtml)?.[1] ?? '';
     const result = {
-      created: 1, alreadyExists: 0, failed: 0, skipped: 0, syncedAt: '2026-12-07T12:00:00Z',
+      created: 1, alreadyExists: 0, restored: 0, failed: 0, skipped: 0, syncedAt: '2026-12-07T12:00:00Z',
       calendarId: 'calendar', nextClass: 'created', errors: [],
     };
     const status = { linked: true, calendar: { id: 'calendar', summary: 'SMART – English Classes' }, lastResult: result, lastSuccessfulResult: result, syncing: false, error: null };
@@ -90,7 +90,7 @@ describe('manual Calendar synchronization in the popup', () => {
   it('does not attach the previous successful result to a newer error', async () => {
     document.body.innerHTML = /<body>([\s\S]*)<\/body>/.exec(indexHtml)?.[1] ?? '';
     const previous = {
-      created: 1, alreadyExists: 0, failed: 0, skipped: 0, syncedAt: '2026-12-07T12:00:00Z',
+      created: 1, alreadyExists: 0, restored: 0, failed: 0, skipped: 0, syncedAt: '2026-12-07T12:00:00Z',
       calendarId: 'calendar', nextClass: 'created', errors: [],
     };
     const send = vi.fn(async (message: { type: string }): Promise<unknown> => {
@@ -116,6 +116,67 @@ describe('manual Calendar synchronization in the popup', () => {
     await vi.waitFor(() => expect(document.getElementById('calendar-sync-status')?.textContent)
       .toBe('Las clases cambiaron durante la comprobación de la cuenta.'));
     expect(document.getElementById('last-sync')?.textContent).toContain('Última sincronización exitosa:');
+  });
+
+  it.each(['restored', 'failed'])('reports %s without claiming failure is successful', async (outcome) => {
+    document.body.innerHTML = /<body>([\s\S]*)<\/body>/.exec(indexHtml)?.[1] ?? '';
+    const restored = outcome === 'restored';
+    const result = { created: 0, alreadyExists: 0, restored: restored ? 1 : 0, failed: restored ? 0 : 1,
+      skipped: 0, syncedAt: '2026-12-07T12:00:00Z', calendarId: 'calendar',
+      nextClass: restored ? 'restored' : 'failed', errors: restored ? [] : ['HTTP_403'] };
+    const send = vi.fn(async (message: { type: string }): Promise<unknown> => {
+      if (message.type === 'PING') return { type: 'PONG', timestamp: 1 };
+      if (message.type === 'GET_CACHED_SMART_CLASSES') return { data: null, smartTabOpen: false,
+        fetchState: { schemaVersion: 1, status: 'idle', startedAt: null, tabId: null, lastError: null } };
+      if (message.type === 'GET_GOOGLE_AUTH_STATUS') return { connectionRequested: true, status: 'CONNECTED', message: null };
+      if (message.type === 'GET_GOOGLE_CALENDAR_STATUS') return { linked: true, calendar: { id: 'calendar', summary: 'SMART' },
+        lastResult: null, lastSuccessfulResult: null, syncing: false, error: null };
+      if (message.type === 'SYNC_GOOGLE_CALENDAR') return { ok: true, result };
+      throw new Error('Unexpected message');
+    });
+    vi.stubGlobal('chrome', { runtime: { id: 'ext', getManifest: () => ({ version: '0.3.2' }), sendMessage: send,
+      onMessage: { addListener: vi.fn() } }, storage: { onChanged: { addListener: vi.fn() } }, tabs: { create: vi.fn() } });
+    vi.useFakeTimers({ toFake: ['setInterval'] });
+    vi.resetModules();
+    await import('../src/popup/main');
+    await vi.waitFor(() => expect(document.getElementById('google-status-text')?.textContent).toBe('Conectado'));
+    (document.getElementById('sync-calendar') as HTMLButtonElement).click();
+    const status = document.getElementById('calendar-sync-status')!;
+    await vi.waitFor(() => expect(status.textContent).toContain(restored ? 'La próxima clase fue restaurada.' : 'No se pudo sincronizar ninguna clase.'));
+    if (!restored) {
+      expect(status.dataset.state).toBe('error');
+      expect(status.textContent).not.toContain('Sincronización completada');
+    }
+  });
+
+  it('asks before recovering an old event and sends confirmation only after approval', async () => {
+    document.body.innerHTML = /<body>([\s\S]*)<\/body>/.exec(indexHtml)?.[1] ?? '';
+    const result = { created: 0, alreadyExists: 0, restored: 1, failed: 0, skipped: 0,
+      syncedAt: '2026-12-07T12:00:00Z', calendarId: 'calendar', nextClass: 'restored', errors: [] };
+    const send = vi.fn(async (message: { type: string; confirmLegacy?: boolean }): Promise<unknown> => {
+      if (message.type === 'PING') return { type: 'PONG', timestamp: 1 };
+      if (message.type === 'GET_CACHED_SMART_CLASSES') return { data: null, smartTabOpen: false,
+        fetchState: { schemaVersion: 1, status: 'idle', startedAt: null, tabId: null, lastError: null } };
+      if (message.type === 'GET_GOOGLE_AUTH_STATUS') return { connectionRequested: true, status: 'CONNECTED', message: null };
+      if (message.type === 'GET_GOOGLE_CALENDAR_STATUS') return { linked: true, calendar: { id: 'calendar', summary: 'SMART' },
+        lastResult: null, lastSuccessfulResult: null, syncing: false, error: null };
+      if (message.type === 'SYNC_GOOGLE_CALENDAR') return message.confirmLegacy
+        ? { ok: true, result } : { ok: false, code: 'CONFIRM_LEGACY', message: 'Confirma la recuperación del evento antiguo.' };
+      throw new Error('Unexpected message');
+    });
+    vi.stubGlobal('chrome', { runtime: { id: 'ext', getManifest: () => ({ version: '0.3.2' }), sendMessage: send,
+      onMessage: { addListener: vi.fn() } }, storage: { onChanged: { addListener: vi.fn() } }, tabs: { create: vi.fn() } });
+    vi.useFakeTimers({ toFake: ['setInterval'] });
+    vi.resetModules();
+    await import('../src/popup/main');
+    await vi.waitFor(() => expect(document.getElementById('google-status-text')?.textContent).toBe('Conectado'));
+    (document.getElementById('sync-calendar') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(document.getElementById('sync-confirmation')?.hidden).toBe(false));
+    expect(document.getElementById('sync-confirmation-text')?.textContent).toContain('evento antiguo');
+    (document.getElementById('confirm-sync') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(document.getElementById('calendar-sync-status')?.textContent).toContain('restaurada'));
+    expect(send.mock.calls.filter(([message]) => message.type === 'SYNC_GOOGLE_CALENDAR').map(([message]) => message.confirmLegacy))
+      .toEqual([false, true]);
   });
 
   it('clears a previous warning and shows progress while controls are disabled', async () => {

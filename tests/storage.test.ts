@@ -39,6 +39,18 @@ const failure: SmartClassesFailure = {
 };
 
 describe('StorageService', () => {
+  it('reads legacy Calendar results with a zero restored count', async () => {
+    const area = createFakeArea();
+    const result = { created: 1, alreadyExists: 0, failed: 0, skipped: 0, syncedAt: '2026-12-05T15:00:00Z',
+      calendarId: 'calendar', nextClass: 'created', errors: [] };
+    area.data['googleCalendarAccount:user'] = { calendar: { id: 'calendar', summary: 'SMART' },
+      creationPending: false, lastResult: result, lastSuccessfulResult: result };
+    area.data['autoSyncResult:user'] = { at: result.syncedAt, result: { ok: true, result } };
+    const storage = new StorageService(area);
+    expect(await storage.getCalendarAccount('user')).toMatchObject({ lastResult: { restored: 0 }, lastSuccessfulResult: { restored: 0 } });
+    expect(await storage.getAutoSyncResult('user')).toMatchObject({ result: { result: { restored: 0 } } });
+  });
+
   it('persists the classes with schema version, range and timestamps, without notes', async () => {
     const area = createFakeArea();
     await new StorageService(area).saveSuccess(success([CLASS]));

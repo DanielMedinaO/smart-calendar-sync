@@ -43,7 +43,8 @@ function setup() {
     if (target.includes('/userinfo')) return json({ sub });
     if (target.endsWith('/calendars') && init?.method === 'POST') return json({ id: 'calendar@group.calendar.google.com', summary: 'SMART – English Classes' });
     if (target.includes('/events') && init?.method === 'POST') return json({ id: JSON.parse(String(init.body)).id });
-    if (target.includes('/users/me/calendarList/')) return json({ id: 'calendar@group.calendar.google.com', accessRole: 'owner' });
+    if (target.includes('/users/me/calendarList/')) return json({ error: { errors: [{ reason: 'authError' }] } }, 401);
+    if (target.includes('/events?maxResults=1&fields=accessRole') && init?.method === 'GET') return json({ accessRole: 'owner' });
     if (target.includes('/calendars/')) return json({ id: 'calendar@group.calendar.google.com', summary: 'SMART – English Classes' });
     throw new Error('Unexpected request');
   });
@@ -56,7 +57,8 @@ function setup() {
       if (refresh) return super.sync(confirmCreation, confirmDestination, refresh, progress);
       return (async () => {
         const fingerprint = 'a'.repeat(64);
-        await linking.authorize({ googleSub: 'student-a', studentFingerprint: fingerprint });
+        const destination = { googleSub: 'student-a', studentFingerprint: fingerprint };
+        if (!await linking.matches(destination)) await linking.authorize(destination);
         return super.sync(confirmCreation, confirmDestination, async () => {
           const data = await storage.getData();
           return {
@@ -108,6 +110,300 @@ describe('CalendarEventMapper', () => {
 });
 
 describe('Google Calendar sync', () => {
+  describe('restoring cancelled events', () => {
+    async function prepare() {
+      vi.setSystemTime(new Date(now));
+      const env = setup();
+      await env.auth.connect();
+      const response = { success: true as const, classes: [item], fetchedAt: now, skippedCount: 0 };
+      await env.storage.saveSuccess(response, undefined, 'student-a');
+      const destination = { googleSub: 'student-a', studentFingerprint: 'a'.repeat(64) };
+      await env.linking.authorize(destination);
+      await env.storage.saveCalendarAccount('student-a', {
+        calendar: { id: 'calendar@group.calendar.google.com', summary: 'SMART – English Classes' },
+        creationPending: false, lastResult: null, lastSuccessfulResult: null,
+      });
+      const event = await mapCalendarEvent(item);
+      event.extendedProperties.private.syncContext = (await env.linking.context(destination, true))!;
+      const original = env.fetchMock.getMockImplementation()!;
+      let existing: Record<string, unknown> = { id: event.id, status: 'cancelled', etag: '"v1"', extendedProperties: event.extendedProperties };
+      let patchResponse: (body: Record<string, unknown>) => Response = (body) => json({ ...body, id: event.id });
+      let onGet: () => Promise<void> = async () => {};
+      env.fetchMock.mockImplementation(async (url, init) => {
+        const target = String(url);
+        if (target.includes('/events') && init?.method === 'POST') return json({}, 409);
+        if (target.includes('/events/') && init?.method === 'GET') {
+          await onGet();
+          return json(existing);
+        }
+        if (target.includes('/events/') && init?.method === 'PATCH') {
+          return patchResponse(JSON.parse(String(init.body)) as Record<string, unknown>);
+        }
+        return original(url, init);
+      });
+      const refresh = async (): Promise<SyncFetchResult> => ({
+        response, studentFingerprint: destination.studentFingerprint, verifyStudent: async () => true,
+      });
+      const sync = new GoogleCalendarSyncService(env.auth, new GoogleCalendarService(env.auth, env.storage), env.storage, env.linking);
+      const patches = () => env.fetchMock.mock.calls.filter(([url, init]) => String(url).includes('/events/') && init?.method === 'PATCH');
+      return { ...env, event, response, destination, sync, refresh, patches,
+        setExisting: (value: Record<string, unknown>) => { existing = value; },
+        setPatchResponse: (value: typeof patchResponse) => { patchResponse = value; },
+        setOnGet: (value: typeof onGet) => { onGet = value; } };
+    }
+
+    it.each(['manual', 'automatic'])('restores with managed fields and reuses the same ID on the next %s sync', async (mode) => {
+      const env = await prepare();
+      const run = () => mode === 'manual' ? env.sync.sync(false, false, env.refresh) : env.sync.syncAutomatic(env.refresh);
+      expect(await run()).toMatchObject({ ok: true, result: { restored: 1, created: 0, alreadyExists: 0, failed: 0, nextClass: 'restored' } });
+      const [, init] = env.patches()[0]!;
+      expect(init?.headers).toMatchObject({ 'If-Match': '"v1"' });
+      const body = JSON.parse(String(init?.body));
+      expect(body).toMatchObject({ status: 'confirmed', summary: env.event.summary, start: env.event.start, end: env.event.end,
+        location: env.event.location, description: env.event.description, reminders: env.event.reminders, extendedProperties: env.event.extendedProperties });
+      expect(body).not.toHaveProperty('id');
+      expect((await env.storage.getCalendarAccount('student-a'))?.lastSuccessfulResult).toMatchObject({ restored: 1 });
+      env.setExisting({ ...env.event, status: 'confirmed', etag: '"v2"' });
+      expect(await run()).toMatchObject({ ok: true, result: { restored: 0, alreadyExists: 1, created: 0 } });
+      expect(env.patches()).toHaveLength(1);
+      const posts = env.fetchMock.mock.calls.filter(([url, options]) => String(url).includes('/events') && options?.method === 'POST');
+      expect(posts.map(([, options]) => JSON.parse(String(options?.body)).id)).toEqual([env.event.id, env.event.id]);
+    });
+
+    it('requires explicit one-event confirmation to migrate a legacy event', async () => {
+      const env = await prepare();
+      const legacy = await mapCalendarEvent(item);
+      env.setExisting({ ...legacy, status: 'cancelled', etag: '"v1"' });
+      expect(await env.sync.syncAutomatic(env.refresh)).toMatchObject({ ok: false, code: 'LEGACY_CONFIRMATION_REQUIRED' });
+      expect(env.patches()).toHaveLength(0);
+      expect(await env.sync.sync(false, false, env.refresh, undefined, true)).toMatchObject({ ok: false, code: 'CONFIRM_LEGACY' });
+      expect(env.patches()).toHaveLength(0);
+      expect(await env.sync.sync(false, false, env.refresh, undefined, true)).toMatchObject({ ok: true, result: { restored: 1 } });
+      expect(JSON.parse(String(env.patches()[0]?.[1]?.body)).extendedProperties.private.syncContext).toBe(env.event.extendedProperties.private.syncContext);
+      env.setExisting({ ...env.event, status: 'cancelled', etag: '"v2"' });
+      expect(await env.sync.syncAutomatic(env.refresh)).toMatchObject({ ok: true, result: { restored: 1 } });
+    });
+
+    it('requires new confirmation if a legacy event changes after the prompt or on 412', async () => {
+      const env = await prepare();
+      const legacy = await mapCalendarEvent(item);
+      env.setExisting({ ...legacy, status: 'cancelled', etag: '"v1"' });
+      expect(await env.sync.sync(false, false, env.refresh)).toMatchObject({ ok: false, code: 'CONFIRM_LEGACY' });
+      env.setExisting({ ...legacy, status: 'cancelled', etag: '"v2"' });
+      expect(await env.sync.sync(false, false, env.refresh, undefined, true)).toMatchObject({ ok: false, code: 'CONFIRM_LEGACY' });
+      expect(env.patches()).toHaveLength(0);
+      env.setPatchResponse(() => {
+        env.setExisting({ ...legacy, status: 'cancelled', etag: '"v3"' });
+        return json({}, 412);
+      });
+      expect(await env.sync.sync(false, false, env.refresh, undefined, true)).toMatchObject({ ok: false, code: 'CONFIRM_LEGACY' });
+      expect(env.patches()).toHaveLength(1);
+    });
+
+    it('blocks an event bound to a previous link, even when the student and account are unchanged', async () => {
+      const env = await prepare();
+      await env.linking.unlink();
+      await env.linking.authorize(env.destination);
+      expect(await env.sync.sync(false, false, env.refresh)).toMatchObject({ ok: true,
+        result: { failed: 1, errors: [expect.stringContaining('EVENT_CONFLICT')] } });
+      expect(env.patches()).toHaveLength(0);
+    });
+
+    it.each(['metadata', 'fingerprint', 'source', 'schema', 'exception', 'unknown status', 'id'])(
+      'does not modify an unverifiable conflict: %s', async (variant) => {
+        const env = await prepare();
+        const properties = { ...env.event.extendedProperties.private };
+        if (variant === 'fingerprint') properties.fingerprint = 'b'.repeat(64);
+        if (variant === 'source') properties.source = 'other';
+        if (variant === 'schema') properties.schemaVersion = '2';
+        env.setExisting({ id: variant === 'id' ? 'different' : env.event.id,
+          status: variant === 'unknown status' ? 'tentative' : 'cancelled',
+          ...(variant === 'exception' ? { recurringEventId: 'parent' } : {}),
+          ...(variant === 'metadata' ? {} : { extendedProperties: { private: properties } }) });
+        const result = await env.sync.sync(false, false, env.refresh);
+        expect(result).toMatchObject({ ok: true, result: { failed: 1, restored: 0, errors: [expect.stringContaining('EVENT_CONFLICT')] } });
+        expect(env.patches()).toHaveLength(0);
+        expect((await env.storage.getCalendarAccount('student-a'))?.lastSuccessfulResult).toBeNull();
+      });
+
+    it('does not restore with an incomplete SchoolPack query', async () => {
+      const env = await prepare();
+      const response = { ...env.response, skippedCount: 1 };
+      expect(await env.sync.sync(false, false, async () => ({ ...await env.refresh(), response })))
+        .toMatchObject({ ok: true, result: { failed: 1, errors: [expect.stringContaining('INCOMPLETE_CLASSES')] } });
+      expect(env.patches()).toHaveLength(0);
+    });
+
+    it('does not attempt a restoration for a class absent from the fresh query', async () => {
+      const env = await prepare();
+      const response = { ...env.response, classes: [] };
+      await env.storage.saveSuccess(response, undefined, 'student-a');
+      expect(await env.sync.sync(false, false, async () => ({ ...await env.refresh(), response })))
+        .toMatchObject({ ok: false, code: 'NO_CLASSES' });
+      expect(env.patches()).toHaveLength(0);
+      expect(env.fetchMock.mock.calls.some(([url, init]) => String(url).includes('/events') && init?.method === 'POST')).toBe(false);
+    });
+
+    it('restores without an If-Match header when Google supplies no ETag', async () => {
+      const env = await prepare();
+      env.setExisting({ ...env.event, status: 'cancelled' });
+      expect(await env.sync.sync(false, false, env.refresh)).toMatchObject({ ok: true, result: { restored: 1 } });
+      expect(env.patches()[0]?.[1]?.headers).not.toHaveProperty('If-Match');
+    });
+
+    it.each(['link', 'classes', 'age', 'account', 'calendar'])('rechecks %s immediately before restoration', async (change) => {
+      const env = await prepare();
+      env.setOnGet(async () => {
+        if (change === 'link') await env.linking.unlink();
+        if (change === 'classes') await env.storage.saveSuccess({ ...env.response, classes: [] }, undefined, 'student-a');
+        if (change === 'age') vi.setSystemTime(new Date(Date.parse(now) + 15 * 60_000 + 1));
+        if (change === 'account') env.setSub('student-b');
+        if (change === 'calendar') await env.storage.saveCalendarAccount('student-a', {
+          calendar: { id: 'other', summary: 'SMART' }, creationPending: false, lastResult: null, lastSuccessfulResult: null,
+        });
+      });
+      expect(await env.sync.sync(false, false, env.refresh)).toMatchObject({ ok: false,
+        code: change === 'account' ? 'ACCOUNT_CHANGED' : 'CONTEXT_CHANGED' });
+      expect(env.patches()).toHaveLength(0);
+    });
+
+    it('preserves Google rejection status and reason without OAuth recovery', async () => {
+      const env = await prepare();
+      env.setPatchResponse(() => json({ error: { errors: [{ reason: 'forbiddenForNonOrganizer' }] } }, 403));
+      const result = await env.sync.sync(false, false, env.refresh);
+      expect(result).toMatchObject({ ok: true, result: { failed: 1, restored: 0,
+        errors: [expect.stringMatching(/HTTP_403.*HTTP 403, motivo: forbiddenForNonOrganizer/)] } });
+      expect(env.identity.removeCachedAuthToken).not.toHaveBeenCalled();
+      expect((await env.storage.getCalendarAccount('student-a'))?.lastSuccessfulResult).toBeNull();
+    });
+
+    it('does not count a patch response that does not confirm the managed fields', async () => {
+      const env = await prepare();
+      env.setPatchResponse((body) => json({ ...body, id: env.event.id, status: 'cancelled' }));
+      expect(await env.sync.sync(false, false, env.refresh)).toMatchObject({ ok: true,
+        result: { restored: 0, failed: 1, errors: [expect.stringContaining('RESTORE_UNVERIFIED')] } });
+    });
+
+    it('re-reads and revalidates after a 412 before retrying once with the new ETag', async () => {
+      const env = await prepare();
+      let attempts = 0;
+      env.setPatchResponse((body) => {
+        if (++attempts === 1) {
+          env.setExisting({ ...env.event, status: 'cancelled', etag: '"v2"' });
+          return json({ error: { errors: [{ reason: 'conditionNotMet' }] } }, 412);
+        }
+        return json({ ...body, id: env.event.id });
+      });
+      expect(await env.sync.sync(false, false, env.refresh)).toMatchObject({ ok: true, result: { restored: 1 } });
+      expect(env.patches().map(([, init]) => (init?.headers as Record<string, string>)['If-Match'])).toEqual(['"v1"', '"v2"']);
+    });
+
+    it('does not retry a 412 when the new event no longer belongs to the extension', async () => {
+      const env = await prepare();
+      env.setPatchResponse(() => {
+        env.setExisting({ id: env.event.id, status: 'cancelled' });
+        return json({ error: { errors: [{ reason: 'conditionNotMet' }] } }, 412);
+      });
+      expect(await env.sync.sync(false, false, env.refresh)).toMatchObject({ ok: true,
+        result: { failed: 1, errors: [expect.stringContaining('EVENT_CONFLICT')] } });
+      expect(env.patches()).toHaveLength(1);
+    });
+
+    it('limits repeated ETag conflicts and preserves the HTTP reason', async () => {
+      const env = await prepare();
+      env.setPatchResponse(() => json({ error: { errors: [{ reason: 'conditionNotMet' }] } }, 412));
+      expect(await env.sync.sync(false, false, env.refresh)).toMatchObject({ ok: true,
+        result: { failed: 1, errors: [expect.stringMatching(/HTTP_412.*conditionNotMet/)] } });
+      expect(env.patches()).toHaveLength(2);
+      expect(env.identity.removeCachedAuthToken).not.toHaveBeenCalled();
+    });
+
+    it.each([404, 409, 410])('reports HTTP %s from restoration without OAuth recovery', async (status) => {
+      const env = await prepare();
+      env.setPatchResponse(() => json({ error: { errors: [{ reason: 'googleReason' }] } }, status));
+      expect(await env.sync.sync(false, false, env.refresh)).toMatchObject({ ok: true, result: {
+        failed: 1, errors: [expect.stringContaining(`HTTP_${status}`)],
+      } });
+      expect(env.patches()).toHaveLength(1);
+      expect(env.identity.removeCachedAuthToken).not.toHaveBeenCalled();
+    });
+  });
+
+  it('compares access-check tokens and redirects without exposing credentials or identifiers', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const env = setup();
+    await env.auth.connect();
+    await env.storage.saveCalendarAccount('student-a', {
+      calendar: { id: 'private-calendar', summary: 'SMART – English Classes' },
+      creationPending: false, lastResult: null, lastSuccessfulResult: null,
+    });
+    let token = 'secret-token';
+    env.identity.getAuthToken.mockImplementation(async () => ({
+      token, grantedScopes: [GOOGLE_OPENID_SCOPE, GOOGLE_CALENDAR_SCOPE],
+    }));
+    env.identity.removeCachedAuthToken.mockImplementation(async () => { token = 'other-secret-token'; });
+    const original = env.fetchMock.getMockImplementation()!;
+    let checks = 0;
+    env.fetchMock.mockImplementation(async (url, init) => {
+      if (String(url).includes('/events?maxResults=1&fields=accessRole')) {
+        checks++;
+        const response = json({}, 401);
+        Object.defineProperty(response, 'redirected', { value: checks === 1 });
+        return response;
+      }
+      if (String(url).includes('/calendar/v3/calendars/')) return json({ id: 'private-calendar', summary: 'SMART – English Classes' });
+      return original(url, init);
+    });
+
+    await expect(new GoogleCalendarService(env.auth, env.storage).ensureCalendarExists('student-a', false))
+      .rejects.toMatchObject({ reason: 'CALENDAR_HTTP_401' });
+    const logs = JSON.stringify(warn.mock.calls);
+    expect(logs).toContain('CALENDAR_ACCESS_DIAGNOSTIC mismo_token_lectura=true redireccionada=true');
+    expect(logs).toContain('CALENDAR_ACCESS_DIAGNOSTIC mismo_token_lectura=false redireccionada=false');
+    expect(logs).not.toContain('secret-token');
+    expect(logs).not.toContain('private-calendar');
+    expect(logs).not.toContain('student-a');
+    expect(checks).toBe(2);
+    expect(env.fetchMock.mock.calls.some(([url]) => String(url).includes('/users/me/calendarList/'))).toBe(false);
+    expect(env.fetchMock.mock.calls.some(([url, init]) =>
+      (String(url).endsWith('/calendars') && init?.method === 'POST') || init?.method === 'DELETE')).toBe(false);
+    expect((await env.storage.getCalendarAccount('student-a'))?.calendar?.id).toBe('private-calendar');
+  });
+
+  it.each([true, false])('logs sanitized 401 diagnostics when the retry uses the same token: %s', async (sameToken) => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const env = setup();
+    await env.auth.connect();
+    let token = 'secret-token';
+    env.identity.getAuthToken.mockImplementation(async () => ({
+      token, grantedScopes: [GOOGLE_OPENID_SCOPE, GOOGLE_CALENDAR_SCOPE],
+    }));
+    env.identity.removeCachedAuthToken.mockImplementation(async () => {
+      if (!sameToken) token = 'other-secret-token';
+    });
+    const original = env.fetchMock.getMockImplementation()!;
+    let requests = 0;
+    env.fetchMock.mockImplementation(async (url, init) => {
+      if (String(url).includes('/calendar/v3/calendars/')) {
+        requests++;
+        return json({ error: { errors: [{ reason: requests === 1 ? 'authError' : 'private-data' }] } }, 401);
+      }
+      return original(url, init);
+    });
+    await expect(new GoogleCalendarService(env.auth, env.storage).getCalendar('student-a', 'private-calendar'))
+      .rejects.toMatchObject({ reason: 'CALENDAR_HTTP_401' });
+    const logs = JSON.stringify([...info.mock.calls, ...warn.mock.calls]);
+    expect(logs).toContain(`operacion=GET_CALENDAR mismo_token=${sameToken}`);
+    expect(logs).toContain('operacion=GET_CALENDAR detalle=AUTH_ERROR');
+    expect(logs).toContain('operacion=GET_CALENDAR detalle=OTHER');
+    expect(logs).not.toContain('secret-token');
+    expect(logs).not.toContain('private-calendar');
+    expect(logs).not.toContain('private-data');
+    expect(logs).not.toContain('student-a');
+    expect(requests).toBe(2);
+  });
+
   it('does not permanently block silent recovery after two Calendar 401s or a worker restart', async () => {
     vi.setSystemTime(new Date(now));
     const env = setup();
@@ -223,6 +519,9 @@ describe('Google Calendar sync', () => {
       expect(env.identity.getAuthToken.mock.calls.every(([details]) => details.interactive === false)).toBe(true);
       expect(env.area.data['autoSyncResult:student-a']).toMatchObject({ result: { ok: true, result: { created: 1 } } });
       expect((await env.storage.getData())?.classes).toHaveLength(1);
+      expect(env.fetchMock.mock.calls.filter(([url, init]) =>
+        String(url).endsWith('/calendars/calendar%40group.calendar.google.com/events?maxResults=1&fields=accessRole') && init?.method === 'GET')).toHaveLength(1);
+      expect(env.fetchMock.mock.calls.some(([url]) => String(url).includes('/users/me/calendarList/'))).toBe(false);
     });
 
     it('silently refreshes a rejected token and completes automatic synchronization', async () => {
@@ -319,6 +618,9 @@ describe('Google Calendar sync', () => {
       expect(env.sendMessage.mock.calls.filter(([, message]) => message.type === 'FETCH_SMART_CLASSES')).toHaveLength(1);
       expect(env.writes()).toHaveLength(1);
       expect(env.area.data['autoSyncResult:student-a']).toBeUndefined();
+      expect(env.fetchMock.mock.calls.filter(([url, init]) =>
+        String(url).endsWith('/calendars/calendar%40group.calendar.google.com/events?maxResults=1&fields=accessRole') && init?.method === 'GET')).toHaveLength(1);
+      expect(env.fetchMock.mock.calls.some(([url]) => String(url).includes('/users/me/calendarList/'))).toBe(false);
     });
 
     it('does not unlink when Google identity is temporarily unavailable during manual retrieval', async () => {
@@ -422,8 +724,8 @@ describe('Google Calendar sync', () => {
           return json({ id });
         }
         if (String(url).includes('/events/') && init?.method === 'GET') {
-          return json({ id: createdId, extendedProperties: { private: {
-            managedBy: 'smart-calendar-sync', source: 'schoolpack', fingerprint: createdId,
+          return json({ id: createdId, status: 'confirmed', extendedProperties: { private: {
+            managedBy: 'smart-calendar-sync', source: 'schoolpack', fingerprint: createdId, schemaVersion: '1',
           } } });
         }
         return original(url, init);
@@ -432,6 +734,49 @@ describe('Google Calendar sync', () => {
       await env.report();
       expect(env.area.data['autoSyncResult:student-a']).toMatchObject({ result: { ok: true, result: { alreadyExists: 1, created: 0 } } });
       expect(env.writes()).toHaveLength(2);
+      expect(env.fetchMock.mock.calls.filter(([url]) => String(url).includes('/events?maxResults=1&fields=accessRole'))).toHaveLength(2);
+      expect(env.fetchMock.mock.calls.some(([url]) => String(url).includes('/users/me/calendarList/'))).toBe(false);
+    });
+
+    it.each(['manual', 'automatic'])('restores a cancelled event through the %s background flow', async (mode) => {
+      const env = await prepare();
+      const event = await mapCalendarEvent(item);
+      event.extendedProperties.private.syncContext = (await env.linking.context(env.destination, true))!;
+      const original = env.fetchMock.getMockImplementation()!;
+      env.fetchMock.mockImplementation(async (url, init) => {
+        if (String(url).includes('/events') && init?.method === 'POST') return json({}, 409);
+        if (String(url).includes('/events/') && init?.method === 'GET') return json({ ...event, status: 'cancelled', etag: '"v1"' });
+        if (String(url).includes('/events/') && init?.method === 'PATCH') return json({ ...JSON.parse(String(init.body)), id: event.id });
+        return original(url, init);
+      });
+      if (mode === 'automatic') {
+        expect(await env.report()).toEqual({ ok: true });
+        expect(env.area.data['autoSyncResult:student-a']).toMatchObject({ result: { ok: true, result: { restored: 1 } } });
+      } else {
+        expect(await env.handler({ type: 'SYNC_GOOGLE_CALENDAR', confirmCreation: false, confirmDestination: false }, popup))
+          .toMatchObject({ ok: true, result: { restored: 1 } });
+      }
+      expect((await env.storage.getCalendarAccount('student-a'))?.lastSuccessfulResult).toMatchObject({ restored: 1 });
+    });
+
+    it('requires manual confirmation after an automatic legacy conflict and migrates via the background', async () => {
+      const env = await prepare();
+      const event = await mapCalendarEvent(item);
+      const original = env.fetchMock.getMockImplementation()!;
+      env.fetchMock.mockImplementation(async (url, init) => {
+        if (String(url).includes('/events') && init?.method === 'POST') return json({}, 409);
+        if (String(url).includes('/events/') && init?.method === 'GET') return json({ ...event, status: 'cancelled', etag: '"v1"' });
+        if (String(url).includes('/events/') && init?.method === 'PATCH') return json({ ...JSON.parse(String(init.body)), id: event.id });
+        return original(url, init);
+      });
+      await env.report();
+      expect(env.area.data['autoSyncResult:student-a']).toMatchObject({ result: { ok: false, code: 'LEGACY_CONFIRMATION_REQUIRED' } });
+      const request = { type: 'SYNC_GOOGLE_CALENDAR', confirmCreation: false, confirmDestination: false };
+      expect(await env.handler(request, popup)).toMatchObject({ ok: false, code: 'CONFIRM_LEGACY' });
+      expect(await env.handler({ ...request, confirmLegacy: true }, popup)).toMatchObject({ ok: true, result: { restored: 1 } });
+      const patches = env.fetchMock.mock.calls.filter(([url, init]) => String(url).includes('/events/') && init?.method === 'PATCH');
+      expect(patches).toHaveLength(1);
+      expect(JSON.parse(String(patches[0]?.[1]?.body)).extendedProperties.private.syncContext).toMatch(/^[a-f0-9]{64}$/);
     });
 
     it('shares the manual sync lock and rejects another automatic fetch while syncing', async () => {
@@ -478,6 +823,10 @@ describe('Google Calendar sync', () => {
     await bindClasses(storage);
     expect(await build().sync(false, true)).toMatchObject({ ok: false, code: 'CONFIRM_CREATION' });
     expect(await build().sync(true, true)).toMatchObject({ ok: true, result: { created: 1, nextClass: 'created' } });
+    const creation = fetchMock.mock.calls.find(([url, init]) => String(url).includes('/events') && init?.method === 'POST');
+    const properties = JSON.parse(String(creation?.[1]?.body)).extendedProperties.private;
+    expect(properties.syncContext).toMatch(/^[a-f0-9]{64}$/);
+    expect(properties.syncContext).not.toContain('student-a');
     expect((await build().status()).lastSuccessfulResult).toMatchObject({ created: 1 });
     await build().sync(false, true);
     expect(fetchMock.mock.calls.filter(([url, init]) => String(url).endsWith('/calendars') && init?.method === 'POST')).toHaveLength(1);
@@ -527,7 +876,7 @@ describe('Google Calendar sync', () => {
       if (String(url).includes('/events') && init?.method === 'POST') return json({ error: {} }, 409);
       if (String(url).includes('/events/') && init?.method === 'GET') {
         const id = String(url).split('/').pop();
-        return json({ id, extendedProperties: { private: { managedBy: 'smart-calendar-sync', source: 'schoolpack', fingerprint: firstId } } });
+        return json({ id, status: 'confirmed', extendedProperties: { private: { managedBy: 'smart-calendar-sync', source: 'schoolpack', fingerprint: firstId, schemaVersion: '1' } } });
       }
       return original!(url, init);
     });
@@ -645,7 +994,24 @@ describe('Google Calendar sync', () => {
     expect(fetchMock.mock.calls.filter(([url, init]) => String(url).endsWith('/calendars') && init?.method === 'POST')).toHaveLength(0);
   });
 
-  it('rejects a calendar whose account no longer has owner access', async () => {
+  it.each([{ accessRole: 'owner' }, { accessRole: 'owner', items: [] }])(
+    'accepts an owner Events.list response, including an empty calendar: %j', async (access) => {
+      const env = setup();
+      await env.auth.connect();
+      await env.storage.saveCalendarAccount('student-a', {
+        calendar: { id: 'calendar@group.calendar.google.com', summary: 'Test' }, creationPending: false,
+        lastResult: null, lastSuccessfulResult: null,
+      });
+      const original = env.fetchMock.getMockImplementation()!;
+      env.fetchMock.mockImplementation(async (url, init) =>
+        String(url).includes('/events?maxResults=1&fields=accessRole') ? json(access) : original(url, init));
+      await expect(new GoogleCalendarService(env.auth, env.storage).ensureCalendarExists('student-a', false))
+        .resolves.toMatchObject({ id: 'calendar@group.calendar.google.com' });
+      expect(env.fetchMock.mock.calls.some(([url]) => String(url).includes('/users/me/calendarList/'))).toBe(false);
+    },
+  );
+
+  it.each([{ accessRole: 'reader' }, { accessRole: 'writer' }, {}])('rejects access without the owner role: %j', async (access) => {
     vi.setSystemTime(new Date(now));
     const { auth, storage, build, fetchMock } = setup();
     await auth.connect();
@@ -654,11 +1020,47 @@ describe('Google Calendar sync', () => {
     await build().sync(true, true);
     const original = fetchMock.getMockImplementation();
     fetchMock.mockImplementation(async (url, init) => {
-      if (String(url).includes('/users/me/calendarList/')) return json({ id: 'calendar@group.calendar.google.com', accessRole: 'writer' });
+      if (String(url).includes('/events?maxResults=1&fields=accessRole')) return json(access);
       return original!(url, init);
     });
-    expect(await build().sync(false, true)).toMatchObject({ ok: false, code: 'CALENDAR_NOT_OWNED' });
+    expect(await build().sync(true, true)).toMatchObject({ ok: false, code: 'CALENDAR_NOT_OWNED' });
     expect(fetchMock.mock.calls.filter(([url, init]) => String(url).includes('/events') && init?.method === 'POST')).toHaveLength(1);
+    expect(fetchMock.mock.calls.filter(([url, init]) => String(url).endsWith('/calendars') && init?.method === 'POST')).toHaveLength(1);
+    expect((await storage.getCalendarAccount('student-a'))?.calendar?.id).toBe('calendar@group.calendar.google.com');
+  });
+
+  it('rejects an unexpected calendar ID before checking access or writing', async () => {
+    const env = setup();
+    await env.auth.connect();
+    await env.storage.saveCalendarAccount('student-a', {
+      calendar: { id: 'expected/id', summary: 'Test' }, creationPending: false,
+      lastResult: null, lastSuccessfulResult: null,
+    });
+    await expect(new GoogleCalendarService(env.auth, env.storage).ensureCalendarExists('student-a', true))
+      .rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+    expect(env.fetchMock.mock.calls.some(([url]) => String(url).includes('/events'))).toBe(false);
+    expect(env.fetchMock.mock.calls.some(([url, init]) => String(url).endsWith('/calendars') && init?.method === 'POST')).toBe(false);
+    expect((await env.storage.getCalendarAccount('student-a'))?.calendar?.id).toBe('expected/id');
+  });
+
+  it('rejects an account change between calendar lookup and access verification', async () => {
+    const env = setup();
+    await env.auth.connect();
+    await env.storage.saveCalendarAccount('student-a', {
+      calendar: { id: 'calendar@group.calendar.google.com', summary: 'Test' }, creationPending: false,
+      lastResult: null, lastSuccessfulResult: null,
+    });
+    const original = env.fetchMock.getMockImplementation()!;
+    env.fetchMock.mockImplementation(async (url, init) => {
+      const response = await original(url, init);
+      if (String(url).includes('/calendar/v3/calendars/')) env.setSub('student-b');
+      return response;
+    });
+    await expect(new GoogleCalendarService(env.auth, env.storage).ensureCalendarExists('student-a', true))
+      .rejects.toMatchObject({ code: 'ACCOUNT_CHANGED' });
+    expect(env.fetchMock.mock.calls.some(([url]) => String(url).includes('/events'))).toBe(false);
+    expect(env.fetchMock.mock.calls.some(([url, init]) => String(url).endsWith('/calendars') && init?.method === 'POST')).toBe(false);
+    expect((await env.storage.getCalendarAccount('student-a'))?.calendar?.id).toBe('calendar@group.calendar.google.com');
   });
 
   it('requires confirmation if a previously stored calendar loses its identifier', async () => {

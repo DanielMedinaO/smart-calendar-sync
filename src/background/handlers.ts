@@ -205,7 +205,7 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
         return fetched;
       });
       await storage.saveAutoSyncResult(destination.googleSub, result);
-      if (result.ok) logger.info(`auto_sync exito=${result.result.failed === 0} creadas=${result.result.created} existentes=${result.result.alreadyExists} fallidas=${result.result.failed}`);
+      if (result.ok) logger.info(`auto_sync exito=${result.result.failed === 0 && result.result.nextClass !== 'failed'} creadas=${result.result.created} existentes=${result.result.alreadyExists} restauradas=${result.result.restored} fallidas=${result.result.failed}`);
       else logger.warn(`auto_sync exito=false codigo=${result.code}`);
     } catch (error) {
       logger.error(`auto_sync exito=false codigo=${error instanceof GoogleCalendarError ? error.code : 'AUTO_SYNC_FAILED'}`);
@@ -309,7 +309,7 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
     }
     if (isSyncGoogleCalendarMessage(message)) {
       return fromPopup(sender) && deps.calendarSync
-        ? deps.calendarSync.sync(message.confirmCreation, message.confirmDestination, runManualFetch, deps.syncProgress)
+        ? deps.calendarSync.sync(message.confirmCreation, message.confirmDestination, runManualFetch, deps.syncProgress, message.confirmLegacy === true)
         : undefined;
     }
     if (isUnlinkAccountsMessage(message)) {

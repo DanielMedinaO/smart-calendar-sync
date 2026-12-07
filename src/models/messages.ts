@@ -24,6 +24,7 @@ export interface SyncGoogleCalendarMessage {
   type: typeof MESSAGE_SYNC_GOOGLE_CALENDAR;
   confirmCreation: boolean;
   confirmDestination: boolean;
+  confirmLegacy?: boolean;
 }
 export interface GetStudentIdentityMessage { type: typeof MESSAGE_GET_STUDENT_IDENTITY }
 export interface UnlinkAccountsMessage { type: typeof MESSAGE_UNLINK_ACCOUNTS }
@@ -157,7 +158,8 @@ function hasType(value: unknown): value is { type: unknown } {
 export function isSyncGoogleCalendarMessage(value: unknown): value is SyncGoogleCalendarMessage {
   return hasType(value) && value.type === MESSAGE_SYNC_GOOGLE_CALENDAR &&
     'confirmCreation' in value && typeof value.confirmCreation === 'boolean' &&
-    'confirmDestination' in value && typeof value.confirmDestination === 'boolean';
+    'confirmDestination' in value && typeof value.confirmDestination === 'boolean' &&
+    (!('confirmLegacy' in value) || typeof value.confirmLegacy === 'boolean');
 }
 export function isGetStudentIdentityMessage(value: unknown): value is GetStudentIdentityMessage {
   return hasType(value) && value.type === MESSAGE_GET_STUDENT_IDENTITY;

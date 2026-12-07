@@ -82,7 +82,7 @@ let googleStorageRevision = 0;
 let calendarLoading = false;
 let googleLoading = false;
 let clearing = false;
-let confirmation: 'destination' | 'creation' | null = null;
+let confirmation: 'destination' | 'creation' | 'legacy' | null = null;
 let googleConnected = false;
 function updateButtons(): void {
   const busy = loading || calendarLoading || googleLoading || clearing;
@@ -155,7 +155,7 @@ function renderCalendar(status: CalendarStatus): void {
   if (calendarLoading) return;
   ui.calendarSyncStatus.textContent = status.error ?? (status.syncing
     ? 'Sincronizando…'
-    : last ? `Calendario actualizado. Clases sincronizadas: ${last.created + last.alreadyExists}.`
+    : last ? `Calendario actualizado. Clases sincronizadas: ${last.created + last.alreadyExists + last.restored}.`
       : 'Todavía no se ha sincronizado el calendario.');
   ui.calendarSyncStatus.dataset.state = status.error ? 'error' : status.syncing ? 'warning' :
     recent && recent.failed > 0 ? 'warning' : last ? 'ok' : 'warning';
@@ -164,6 +164,8 @@ function renderCalendar(status: CalendarStatus): void {
     if (recent && recent.failed > 0) ui.calendarSyncStatus.textContent += ` ${recent.failed} clases fallaron. ${recentError ?? ''}`;
     if (recent?.nextClass === 'created') ui.calendarSyncStatus.textContent += ' La próxima clase fue creada.';
     if (recent?.nextClass === 'alreadyExists') ui.calendarSyncStatus.textContent += ' La próxima clase ya existía.';
+    if (recent?.nextClass === 'restored') ui.calendarSyncStatus.textContent += ' La próxima clase fue restaurada.';
+    else if (recent && recent.restored > 0) ui.calendarSyncStatus.textContent += ` ${recent.restored} clases restauradas.`;
   }
 }
 
@@ -181,7 +183,7 @@ async function refreshCalendarStatus(): Promise<void> {
   }
 }
 
-async function syncCalendar(confirmCreation = false, confirmDestination = false): Promise<void> {
+async function syncCalendar(confirmCreation = false, confirmDestination = false, confirmLegacy = false): Promise<void> {
   if (calendarLoading || loading || googleLoading || clearing) return;
   const revision = googleRevision;
   calendarLoading = true;
@@ -192,24 +194,28 @@ async function syncCalendar(confirmCreation = false, confirmDestination = false)
   ui.syncCalendar.setAttribute('aria-busy', 'true');
   ui.calendarSyncStatus.textContent = 'Verificando cuenta de Google...';
   try {
-    const response = await requestCalendarSync(chrome.runtime, confirmCreation, confirmDestination);
+    const response = await requestCalendarSync(chrome.runtime, confirmCreation, confirmDestination, confirmLegacy);
     if (revision !== googleRevision) return;
     if (!response.ok) {
       ui.calendarSyncStatus.textContent = response.message;
       ui.calendarSyncStatus.dataset.state = response.code.startsWith('CONFIRM_') ? 'warning' : 'error';
-      if (response.code === 'CONFIRM_DESTINATION' || response.code === 'CONFIRM_CREATION') {
-        confirmation = response.code === 'CONFIRM_DESTINATION' ? 'destination' : 'creation';
+      if (response.code === 'CONFIRM_DESTINATION' || response.code === 'CONFIRM_CREATION' || response.code === 'CONFIRM_LEGACY') {
+        confirmation = response.code === 'CONFIRM_DESTINATION' ? 'destination' : response.code === 'CONFIRM_LEGACY' ? 'legacy' : 'creation';
         ui.confirmationText.textContent = confirmation === 'destination'
           ? 'Autoriza enviar las clases de la sesión actual de SchoolPack a la cuenta de Google conectada. Una vez vinculadas, tus clases se sincronizarán automáticamente. Puedes elegir cualquier cuenta de destino.'
-          : 'Se creará un calendario secundario. Si ya existía uno cuyo identificador se perdió, podría duplicarse.';
+          : confirmation === 'legacy' ? response.message : 'Se creará un calendario secundario. Si ya existía uno cuyo identificador se perdió, podría duplicarse.';
         ui.confirmation.hidden = false;
       }
     } else {
       const { result } = response;
-      ui.calendarSyncStatus.dataset.state = result.failed ? 'warning' : 'ok';
+      const succeeded = result.created + result.alreadyExists + result.restored;
+      const hasErrors = result.failed > 0 || result.nextClass === 'failed';
+      ui.calendarSyncStatus.dataset.state = hasErrors ? (succeeded ? 'warning' : 'error') : 'ok';
       const next = result.nextClass === 'created' ? 'La próxima clase fue creada.' :
-        result.nextClass === 'alreadyExists' ? 'La próxima clase ya existía.' : 'No se pudo sincronizar la próxima clase.';
-      ui.calendarSyncStatus.textContent = `Sincronización completada. ${result.created} creadas, ${result.alreadyExists} existentes, ${result.failed} fallidas, ${result.skipped} omitidas. ${next} ${result.errors[0] ?? ''}`;
+        result.nextClass === 'alreadyExists' ? 'La próxima clase ya existía.' :
+          result.nextClass === 'restored' ? 'La próxima clase fue restaurada.' : 'No se pudo sincronizar la próxima clase.';
+      const summary = hasErrors ? (succeeded ? 'Sincronización parcial.' : 'No se pudo sincronizar ninguna clase.') : 'Sincronización completada.';
+      ui.calendarSyncStatus.textContent = `${summary} ${result.created} creadas, ${result.alreadyExists} existentes, ${result.restored} restauradas, ${result.failed} fallidas, ${result.skipped} omitidas. ${next} ${result.errors[0] ?? ''}`;
       const status = await requestCalendarStatus(chrome.runtime);
       ui.calendarName.hidden = status.calendar === null;
       ui.calendarName.textContent = status.calendar?.summary ?? '';
@@ -395,7 +401,7 @@ chrome.runtime.onMessage.addListener((message: unknown, sender) => {
       'type' in message && message.type === 'CALENDAR_SYNC_PROGRESS' && 'phase' in message &&
       typeof message.phase === 'string' && [
         'Verificando cuenta de Google...', 'Actualizando clases de SchoolPack...', 'Validando clases...',
-        'Preparando calendario...', 'Sincronizando eventos...', 'Sincronización completada.',
+        'Preparando calendario...', 'Sincronizando eventos...', 'Sincronización completada.', 'Sincronización con errores.',
       ].includes(message.phase)) {
     ui.calendarSyncStatus.textContent = message.phase;
     return;
@@ -417,7 +423,7 @@ ui.connectGoogle.addEventListener('click', () => void updateGoogle(MESSAGE_CONNE
 ui.disconnectGoogle.addEventListener('click', () => void updateGoogle(MESSAGE_DISCONNECT_GOOGLE));
 ui.syncCalendar.addEventListener('click', () => void syncCalendar());
 ui.confirmSync.addEventListener('click', () => {
-  if (confirmation) void syncCalendar(confirmation === 'creation', confirmation === 'destination');
+  if (confirmation) void syncCalendar(confirmation === 'creation', confirmation === 'destination', confirmation === 'legacy');
 });
 ui.cancelSync.addEventListener('click', () => {
   confirmation = null;

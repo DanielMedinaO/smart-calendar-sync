@@ -38,4 +38,18 @@ describe('account destination authorization', () => {
     expect(await service.get()).toBeNull();
     expect(area.data.authorizedSyncDestination).toEqual({ googleSub: 'google-a' });
   });
+
+  it('keeps an opaque context across restarts but rotates it on relinking', async () => {
+    const area = createFakeArea();
+    const service = new AccountLinkingService(area);
+    const destination = { googleSub: 'google-a', studentFingerprint: 'a'.repeat(64) };
+    await service.authorize(destination);
+    const first = await service.context(destination, true);
+    expect(first).toMatch(/^[a-f0-9]{64}$/);
+    expect(await new AccountLinkingService(area).context(destination, false)).toBe(first);
+    expect(await service.context({ ...destination, googleSub: 'google-b' }, true)).toBeNull();
+    await service.unlink();
+    await service.authorize(destination);
+    expect(await service.context(destination, true)).not.toBe(first);
+  });
 });

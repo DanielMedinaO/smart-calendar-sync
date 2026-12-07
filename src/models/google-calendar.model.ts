@@ -13,23 +13,26 @@ export interface CalendarEventInput {
   start: { dateTime: string; timeZone: string };
   end: { dateTime: string; timeZone: string };
   reminders: { useDefault: false; overrides: { method: 'popup'; minutes: number }[] };
-  extendedProperties: { private: { managedBy: string; source: string; fingerprint: string; schemaVersion: string } };
+  extendedProperties: { private: { managedBy: string; source: string; fingerprint: string; schemaVersion: string; syncContext?: string } };
 }
 
 export interface CalendarEventResource {
   id: string;
   status?: string;
+  etag?: string;
+  recurringException: boolean;
   extendedProperties?: { private?: Record<string, string> };
 }
 
 export interface SyncResult {
   created: number;
   alreadyExists: number;
+  restored: number;
   failed: number;
   skipped: number;
   syncedAt: string;
   calendarId: string;
-  nextClass: 'created' | 'alreadyExists' | 'failed' | null;
+  nextClass: 'created' | 'alreadyExists' | 'restored' | 'failed' | null;
   errors: string[];
 }
 
@@ -60,10 +63,10 @@ export type SyncResponse =
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
 
 export function isSyncResult(value: unknown): value is SyncResult {
-  return isRecord(value) && ['created', 'alreadyExists', 'failed', 'skipped'].every(
+  return isRecord(value) && ['created', 'alreadyExists', 'restored', 'failed', 'skipped'].every(
     (key) => typeof value[key] === 'number' && Number.isInteger(value[key]) && Number(value[key]) >= 0,
   ) && typeof value.syncedAt === 'string' && typeof value.calendarId === 'string' &&
-    (value.nextClass === null || value.nextClass === 'created' || value.nextClass === 'alreadyExists' || value.nextClass === 'failed') &&
+    (value.nextClass === null || value.nextClass === 'created' || value.nextClass === 'alreadyExists' || value.nextClass === 'restored' || value.nextClass === 'failed') &&
     Array.isArray(value.errors) && value.errors.every((error: unknown) => typeof error === 'string');
 }
 

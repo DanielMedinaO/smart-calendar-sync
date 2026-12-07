@@ -2,6 +2,7 @@ import type { StorageArea } from './storage.service';
 
 const KEY = 'schoolpackHmacKey';
 const LINK = 'authorizedSyncDestination';
+const CONTEXT = 'authorizedSyncContext';
 const HEX_256 = /^[a-f0-9]{64}$/;
 
 export interface SyncDestination {
@@ -72,11 +73,25 @@ export class AccountLinkingService {
 
   async authorize(destination: SyncDestination): Promise<void> {
     if (!isDestination(destination)) throw new Error('El destino de sincronización es inválido.');
+    await this.#storage.remove(CONTEXT);
     await this.#storage.set({ [LINK]: destination });
     if (!await this.matches(destination)) throw new Error('No se pudo guardar la autorización de sincronización.');
   }
 
   async unlink(): Promise<void> {
-    await this.#storage.remove(LINK);
+    await this.#storage.remove([LINK, CONTEXT]);
+  }
+
+  async context(destination: SyncDestination, create: boolean): Promise<string | null> {
+    if (!await this.matches(destination)) return null;
+    let value = (await this.#storage.get(CONTEXT))[CONTEXT];
+    if (value === undefined && create) {
+      value = Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+      await this.#storage.set({ [CONTEXT]: value });
+    }
+    if (value === undefined) return null;
+    if (typeof value !== 'string' || !HEX_256.test(value)) throw new Error('El contexto de sincronización almacenado es inválido.');
+    if (!await this.matches(destination) || (await this.#storage.get(CONTEXT))[CONTEXT] !== value) return null;
+    return value;
   }
 }

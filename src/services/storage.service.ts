@@ -45,11 +45,21 @@ export class StoragePersistenceError extends Error {
 }
 
 /** JSON with sorted keys: storage may return the same data with another key order. */
-function canonical(value: unknown): string {
+export function canonicalStorageValue(value: unknown): string {
   return JSON.stringify(value, (_key, item: unknown) =>
     typeof item === 'object' && item !== null && !Array.isArray(item)
       ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
       : item);
+}
+
+function upgradeSyncResult(value: unknown): unknown {
+  return typeof value === 'object' && value !== null && !('restored' in value)
+    ? { ...value, restored: 0 } : value;
+}
+
+function upgradeSyncResponse(value: unknown): unknown {
+  return typeof value === 'object' && value !== null && 'ok' in value && value.ok === true && 'result' in value
+    ? { ...value, result: upgradeSyncResult(value.result) } : value;
 }
 
 function toStoredClass(smartClass: SmartClassesSuccess['classes'][number]): StoredSmartClass {
@@ -86,7 +96,12 @@ export class StorageService {
 
   async getCalendarAccount(sub: string): Promise<CalendarAccountState | null> {
     const key = ACCOUNT_PREFIX + sub;
-    const value = (await this.#area.get(key))[key];
+    const stored = (await this.#area.get(key))[key];
+    const value = typeof stored === 'object' && stored !== null
+      ? { ...stored,
+          ...('lastResult' in stored ? { lastResult: stored.lastResult === null ? null : upgradeSyncResult(stored.lastResult) } : {}),
+          ...('lastSuccessfulResult' in stored ? { lastSuccessfulResult: stored.lastSuccessfulResult === null ? null : upgradeSyncResult(stored.lastSuccessfulResult) } : {}) }
+      : stored;
     if (value === undefined) return null;
     if (!isCalendarAccountState(value)) {
       if (typeof value === 'object' && value !== null &&
@@ -109,7 +124,7 @@ export class StorageService {
     return this.#serial(async () => {
       const current = await this.getData();
       if (current?.fetchedAt !== fetchedAt ||
-          canonical(current.classes) !== canonical(classes.map(toStoredClass))) {
+          canonicalStorageValue(current.classes) !== canonicalStorageValue(classes.map(toStoredClass))) {
         throw new Error('Las clases cambiaron durante la comprobación de la cuenta.');
       }
       await this.#area.set({ [CLASS_OWNER_KEY]: { sub, fetchedAt } });
@@ -145,7 +160,9 @@ export class StorageService {
 
   async getAutoSyncResult(sub: string): Promise<{ at: string; result: SyncResponse } | null> {
     const key = AUTO_SYNC_RESULT_PREFIX + sub;
-    const value = (await this.#area.get(key))[key];
+    const stored = (await this.#area.get(key))[key];
+    const value = typeof stored === 'object' && stored !== null && 'result' in stored
+      ? { ...stored, result: upgradeSyncResponse(stored.result) } : stored;
     if (value === undefined) return null;
     if (typeof value !== 'object' || value === null || !('at' in value) ||
         typeof value.at !== 'string' || !Number.isFinite(Date.parse(value.at)) ||
@@ -203,7 +220,7 @@ export class StorageService {
       }
       const saved = await this.getData();
       if (saved === null) throw new StoragePersistenceError('READ_BACK_INVALID');
-      if (canonical(saved) !== canonical(data)) throw new StoragePersistenceError('READ_BACK_MISMATCH');
+      if (canonicalStorageValue(saved) !== canonicalStorageValue(data)) throw new StoragePersistenceError('READ_BACK_MISMATCH');
       if (owner !== undefined && !await this.classesBelongTo(owner, result.fetchedAt)) {
         throw new StoragePersistenceError('OWNER_MISMATCH');
       }
