@@ -1,4 +1,5 @@
 import { handleMessage } from '../services/messageHandler';
+import { GoogleAuthService } from '../services/google-auth.service';
 import type { StorageArea } from '../services/storage.service';
 import { StorageService } from '../services/storage.service';
 import { logger } from '../utils/logger';
@@ -8,14 +9,20 @@ chrome.runtime.onInstalled.addListener(() => {
   logger.info('Service worker installed.');
 });
 
+const googleAuth = new GoogleAuthService(chrome.identity, chrome.storage.local as StorageArea);
 const handle = createBackgroundHandler({
   storage: new StorageService(chrome.storage.local as StorageArea),
+  googleAuth,
   tabs: {
     query: (queryInfo) => chrome.tabs.query(queryInfo),
     sendMessage: (tabId, message, options) => chrome.tabs.sendMessage(tabId, message, options),
   },
   extensionId: chrome.runtime.id,
   extensionBaseUrl: chrome.runtime.getURL(''),
+});
+
+void googleAuth.getConnectionStatus().catch(() => {
+  logger.error('Failed to restore Google authorization status.');
 });
 
 chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
@@ -25,7 +32,10 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
 
   const pending = handle(message, sender);
   if (pending !== undefined) {
-    pending.then(sendResponse, () => sendResponse(undefined));
+    pending.then(sendResponse, () => {
+      logger.error('Background operation failed.');
+      sendResponse(undefined);
+    });
     // Asynchronous response: keep the message channel open.
     return true;
   }

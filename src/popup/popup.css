@@ -173,6 +173,10 @@ body {
   color: var(--brand);
 }
 
+.google-icon {
+  flex: none;
+}
+
 @media (prefers-color-scheme: dark) {
   .button--secondary {
     border-color: #f87171;

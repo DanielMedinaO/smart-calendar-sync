@@ -12,6 +12,21 @@ export const MESSAGE_SMART_FETCH_COMPLETED = 'SMART_FETCH_COMPLETED';
 export const MESSAGE_SMART_FETCH_FAILED = 'SMART_FETCH_FAILED';
 export const MESSAGE_GET_CACHED_SMART_CLASSES = 'GET_CACHED_SMART_CLASSES';
 export const MESSAGE_CLEAR_SMART_DATA = 'CLEAR_SMART_DATA';
+export const MESSAGE_CONNECT_GOOGLE = 'CONNECT_GOOGLE';
+export const MESSAGE_DISCONNECT_GOOGLE = 'DISCONNECT_GOOGLE';
+export const MESSAGE_GET_GOOGLE_AUTH_STATUS = 'GET_GOOGLE_AUTH_STATUS';
+
+export interface ConnectGoogleMessage {
+  type: typeof MESSAGE_CONNECT_GOOGLE;
+}
+
+export interface DisconnectGoogleMessage {
+  type: typeof MESSAGE_DISCONNECT_GOOGLE;
+}
+
+export interface GetGoogleAuthStatusMessage {
+  type: typeof MESSAGE_GET_GOOGLE_AUTH_STATUS;
+}
 
 export interface PingMessage {
   type: typeof MESSAGE_PING;
@@ -86,7 +101,10 @@ export type PopupToBackgroundMessage =
   | PingMessage
   | GetSmartClassesMessage
   | GetCachedSmartClassesMessage
-  | ClearSmartDataMessage;
+  | ClearSmartDataMessage
+  | ConnectGoogleMessage
+  | DisconnectGoogleMessage
+  | GetGoogleAuthStatusMessage;
 export type BackgroundToContentMessage = FetchSmartClassesMessage;
 export type ExtensionMessage =
   | PopupToBackgroundMessage
@@ -114,6 +132,18 @@ export type SmartClassesResponse = SmartClassesSuccess | SmartClassesFailure;
 
 function hasType(value: unknown): value is { type: unknown } {
   return typeof value === 'object' && value !== null && 'type' in value;
+}
+
+export function isConnectGoogleMessage(value: unknown): value is ConnectGoogleMessage {
+  return hasType(value) && value.type === MESSAGE_CONNECT_GOOGLE;
+}
+
+export function isDisconnectGoogleMessage(value: unknown): value is DisconnectGoogleMessage {
+  return hasType(value) && value.type === MESSAGE_DISCONNECT_GOOGLE;
+}
+
+export function isGetGoogleAuthStatusMessage(value: unknown): value is GetGoogleAuthStatusMessage {
+  return hasType(value) && value.type === MESSAGE_GET_GOOGLE_AUTH_STATUS;
 }
 
 export function isPingMessage(value: unknown): value is PingMessage {

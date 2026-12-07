@@ -1,5 +1,12 @@
 import './popup.css';
-import { isSmartStatusMessage, type SmartClassesResponse } from '../models/messages';
+import {
+  MESSAGE_CONNECT_GOOGLE,
+  MESSAGE_DISCONNECT_GOOGLE,
+  MESSAGE_GET_GOOGLE_AUTH_STATUS,
+  isSmartStatusMessage,
+  type SmartClassesResponse,
+} from '../models/messages';
+import { GOOGLE_AUTH_STORAGE_KEY, isGoogleAuthState, type GoogleAuthState } from '../models/google-auth.model';
 import {
   STORAGE_KEY_CLASSES,
   STORAGE_KEY_FETCH_STATE,
@@ -9,6 +16,7 @@ import {
 import {
   clearSmartData,
   requestCachedSmartClasses,
+  requestGoogleAuth,
   requestSmartClasses,
   sendPing,
 } from '../services/messaging';
@@ -40,6 +48,12 @@ const ui = {
   clearData: byId<HTMLButtonElement>('clear-data'),
   refresh: byId<HTMLButtonElement>('refresh-button'),
   refreshLabel: byId('refresh-label'),
+  googleStatus: byId('google-status'),
+  googleStatusText: byId('google-status-text'),
+  googleNotice: byId('google-notice'),
+  connectGoogle: byId<HTMLButtonElement>('connect-google'),
+  connectGoogleLabel: byId('connect-google-label'),
+  disconnectGoogle: byId<HTMLButtonElement>('disconnect-google'),
 };
 
 /** Last read of the stored data; the popup keeps no classes of its own. */
@@ -47,6 +61,60 @@ let cache: CachedSmartClassesResponse | undefined;
 /** Result of the last manual refresh when storage cannot explain it (e.g. content script missing). */
 let manualFailure: SmartClassesResponse | undefined;
 let loading = false;
+let googleRevision = 0;
+let googleStorageRevision = 0;
+
+function renderGoogle(state: GoogleAuthState): void {
+  const labels: Record<GoogleAuthState['status'], string> = {
+    DISCONNECTED: 'Desconectado',
+    CONNECTING: 'Conectando…',
+    CONNECTED: 'Conectado',
+    AUTHORIZATION_REQUIRED: 'Autorización requerida',
+    AUTHORIZATION_DENIED: 'Autorización denegada',
+    INSUFFICIENT_SCOPES: 'Permiso insuficiente',
+    ERROR: 'Error de conexión',
+  };
+  const connecting = state.status === 'CONNECTING';
+  const connected = state.status === 'CONNECTED';
+  ui.googleStatus.dataset.state = connecting ? 'loading' : connected ? 'ok' :
+    state.status === 'DISCONNECTED' ? 'pending' : 'error';
+  ui.googleStatusText.textContent = labels[state.status];
+  ui.googleNotice.hidden = state.message === null;
+  ui.googleNotice.textContent = state.message ?? '';
+  ui.connectGoogle.hidden = connected;
+  ui.connectGoogle.disabled = connecting;
+  ui.connectGoogle.setAttribute('aria-busy', String(connecting));
+  ui.connectGoogleLabel.textContent = connecting ? 'Conectando…' : 'Conectar con Google';
+  ui.disconnectGoogle.hidden = !state.connectionRequested && state.status !== 'ERROR';
+  ui.disconnectGoogle.disabled = false;
+}
+
+async function updateGoogle(
+  type: typeof MESSAGE_CONNECT_GOOGLE | typeof MESSAGE_DISCONNECT_GOOGLE | typeof MESSAGE_GET_GOOGLE_AUTH_STATUS,
+): Promise<void> {
+  const revision = ++googleRevision;
+  const storageRevision = googleStorageRevision;
+  if (type === MESSAGE_CONNECT_GOOGLE) {
+    renderGoogle({ connectionRequested: true, status: 'CONNECTING', message: null });
+  } else if (type === MESSAGE_DISCONNECT_GOOGLE) {
+    ui.disconnectGoogle.disabled = true;
+  }
+  try {
+    const state = await requestGoogleAuth(chrome.runtime, type);
+    if (revision === googleRevision &&
+        (type !== MESSAGE_GET_GOOGLE_AUTH_STATUS || storageRevision === googleStorageRevision)) {
+      renderGoogle(state);
+    }
+  } catch {
+    if (revision === googleRevision) {
+      renderGoogle({
+        connectionRequested: false,
+        status: 'ERROR',
+        message: 'No fue posible comprobar la conexión con Google. Vuelve a intentarlo.',
+      });
+    }
+  }
+}
 
 function setDiagnostic(state: DiagnosticState, text: string): void {
   const container = document.getElementById('diagnostic');
@@ -183,6 +251,8 @@ chrome.runtime.onMessage.addListener((message: unknown, sender) => {
 });
 
 ui.refresh.addEventListener('click', () => void loadClasses());
+ui.connectGoogle.addEventListener('click', () => void updateGoogle(MESSAGE_CONNECT_GOOGLE));
+ui.disconnectGoogle.addEventListener('click', () => void updateGoogle(MESSAGE_DISCONNECT_GOOGLE));
 ui.clearData.addEventListener('click', () => {
   void clearSmartData(chrome.runtime).then(refreshCache);
 });
@@ -190,6 +260,13 @@ ui.clearData.addEventListener('click', () => {
 // Automatic fetches finish while the popup is open: follow the stored data.
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
+  if (GOOGLE_AUTH_STORAGE_KEY in changes) {
+    const state = changes[GOOGLE_AUTH_STORAGE_KEY]?.newValue;
+    if (isGoogleAuthState(state)) {
+      googleStorageRevision += 1;
+      renderGoogle(state);
+    }
+  }
   if (STORAGE_KEY_CLASSES in changes || STORAGE_KEY_FETCH_STATE in changes) {
     // New stored classes mean a fetch succeeded, so an older manual failure no longer applies.
     if (!loading && STORAGE_KEY_CLASSES in changes) manualFailure = undefined;
@@ -206,3 +283,4 @@ ui.openPortal.addEventListener('click', () => {
 renderVersion();
 void runDiagnostic();
 void refreshCache();
+void updateGoogle(MESSAGE_GET_GOOGLE_AUTH_STATUS);

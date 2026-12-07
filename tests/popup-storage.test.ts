@@ -104,6 +104,9 @@ describe('popup reacting to storage', () => {
         sendMessage: vi.fn(async (message: { type: string }) => {
           if (message.type === 'GET_CACHED_SMART_CLASSES') return cache;
           if (message.type === 'PING') return { type: 'PONG', timestamp: 1 };
+          if (message.type === 'GET_GOOGLE_AUTH_STATUS') {
+            return { connectionRequested: false, status: 'DISCONNECTED', message: null };
+          }
           throw new Error(`unexpected ${message.type}`);
         }),
         onMessage: { addListener: vi.fn() },

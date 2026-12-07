@@ -1,5 +1,8 @@
 import {
   MESSAGE_CLEAR_SMART_DATA,
+  MESSAGE_CONNECT_GOOGLE,
+  MESSAGE_DISCONNECT_GOOGLE,
+  MESSAGE_GET_GOOGLE_AUTH_STATUS,
   MESSAGE_GET_CACHED_SMART_CLASSES,
   MESSAGE_GET_SMART_CLASSES,
   MESSAGE_PING,
@@ -10,6 +13,7 @@ import {
   type SmartClassesResponse,
 } from '../models/messages';
 import { isCachedSmartClassesResponse, type CachedSmartClassesResponse } from '../models/storage.model';
+import { isGoogleAuthState, type GoogleAuthState } from '../models/google-auth.model';
 
 /** Subset of `chrome.runtime` needed here, so it can be faked in tests. */
 export interface MessageSender {
@@ -79,4 +83,13 @@ export async function requestCachedSmartClasses(
 /** Asks the background to delete every locally stored class. */
 export async function clearSmartData(runtime: MessageSender): Promise<void> {
   await runtime.sendMessage({ type: MESSAGE_CLEAR_SMART_DATA });
+}
+
+export async function requestGoogleAuth(
+  runtime: MessageSender,
+  type: typeof MESSAGE_CONNECT_GOOGLE | typeof MESSAGE_DISCONNECT_GOOGLE | typeof MESSAGE_GET_GOOGLE_AUTH_STATUS,
+): Promise<GoogleAuthState> {
+  const response = await runtime.sendMessage({ type });
+  if (!isGoogleAuthState(response)) throw new Error('Unexpected Google authorization response');
+  return response;
 }

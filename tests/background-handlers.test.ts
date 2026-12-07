@@ -3,6 +3,7 @@ import { createBackgroundHandler, type MessageSenderInfo } from '../src/backgrou
 import type { SmartClassesFailure, SmartClassesSuccess } from '../src/models/messages';
 import type { SmartClass } from '../src/models/smart-class.model';
 import { StorageService } from '../src/services/storage.service';
+import { GoogleAuthService } from '../src/services/google-auth.service';
 import { createFakeArea } from './fixtures/fake-storage';
 
 const EXT_ID = 'ext-id';
@@ -49,12 +50,19 @@ function setup(sendMessage: (tabId: number) => Promise<unknown> = async () => ok
   const build = () =>
     createBackgroundHandler({
       storage: new StorageService(area),
+      googleAuth: new GoogleAuthService(chromeIdentity, area),
       tabs: { query, sendMessage: async (tabId) => sendMessage(tabId) },
       extensionId: EXT_ID,
       extensionBaseUrl: BASE,
     });
   return { area, query, handle: build(), build };
 }
+
+const chromeIdentity = {
+  getAuthToken: vi.fn(),
+  removeCachedAuthToken: vi.fn(),
+  clearAllCachedAuthTokens: vi.fn(),
+};
 
 describe('automatic fetch lifecycle', () => {
   it('stores the classes reported by the SchoolPack tab that holds the lease', async () => {

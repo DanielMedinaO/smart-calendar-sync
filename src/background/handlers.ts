@@ -1,5 +1,8 @@
 import {
   isClearSmartDataMessage,
+  isConnectGoogleMessage,
+  isDisconnectGoogleMessage,
+  isGetGoogleAuthStatusMessage,
   isGetCachedSmartClassesMessage,
   isGetSmartClassesMessage,
   isSmartFetchCompletedMessage,
@@ -12,9 +15,11 @@ import type { CachedSmartClassesResponse } from '../models/storage.model';
 import { SMART_ORIGIN } from '../services/smart-constants';
 import { isSmartTabUrl, requestSmartClassesFromTabs, type TabsApi } from '../services/smart-tabs.service';
 import type { StorageService } from '../services/storage.service';
+import type { GoogleAuthService } from '../services/google-auth.service';
 
 export interface BackgroundDeps {
   storage: StorageService;
+  googleAuth: GoogleAuthService;
   tabs: TabsApi;
   extensionId: string;
   /** `chrome.runtime.getURL('')`: prefix of every page of this extension. */
@@ -45,6 +50,11 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
     sender.id === deps.extensionId &&
     sender.tab === undefined &&
     (sender.url ?? '').startsWith(deps.extensionBaseUrl);
+
+  const fromPopup = (sender: MessageSenderInfo): boolean =>
+    sender.id === deps.extensionId &&
+    sender.tab === undefined &&
+    sender.url === `${deps.extensionBaseUrl}index.html`;
 
   /** The main frame of a SchoolPack tab of this extension; returns its tab id. */
   const smartTabId = (sender: MessageSenderInfo): number | null =>
@@ -105,6 +115,16 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
 
   return (message: unknown, sender: MessageSenderInfo): Promise<unknown> | undefined => {
     if (sender.id !== deps.extensionId) return undefined;
+
+    if (isConnectGoogleMessage(message)) {
+      return fromPopup(sender) ? deps.googleAuth.connect() : undefined;
+    }
+    if (isDisconnectGoogleMessage(message)) {
+      return fromPopup(sender) ? deps.googleAuth.disconnect() : undefined;
+    }
+    if (isGetGoogleAuthStatusMessage(message)) {
+      return fromPopup(sender) ? deps.googleAuth.getConnectionStatus() : undefined;
+    }
 
     if (isGetSmartClassesMessage(message)) {
       return fromExtensionPage(sender) ? runManualFetch() : undefined;
