@@ -260,6 +260,8 @@ El proyecto y el Client ID pertenecen al desarrollador y solo identifican **la a
 
 Para sincronizar, si Chrome informa los scopes concedidos deben incluir ambos scopes solicitados, y UserInfo debe devolver `sub`. Un 401 invalida el token y permite una nueva solicitud no interactiva; las operaciones seguras tienen reintentos limitados. La creación del calendario no se reintenta ante errores ambiguos.
 
+Los límites de frecuencia transitorios de Google se distinguen de los límites diarios, la cuota y la falta de permisos. Si Google devuelve `Retry-After`, la operación no se reintenta inmediatamente y el error conserva el intervalo indicado. **Todavía no existe una cola persistente:** el intervalo no programa por sí solo un reintento tras cerrar o reiniciar el service worker.
+
 **Desconectar** desactiva la conexión local y limpia la caché y preferencias de Chrome Identity para la extensión; no borra calendarios ni eventos y no equivale a revocar el consentimiento en Google. Para revocarlo, el usuario debe retirar el acceso de la aplicación en [las conexiones de terceros de su cuenta de Google](https://myaccount.google.com/connections).
 
 ## Build

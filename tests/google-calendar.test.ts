@@ -947,6 +947,54 @@ describe('Google Calendar sync', () => {
     expect(env.identity.clearAllCachedAuthTokens).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['90', 90_000],
+    ['Mon, 07 Dec 2026 12:02:00 GMT', 120_000],
+    ['Mon, 07 Dec 2026 11:59:00 GMT', 0],
+  ])('propagates Retry-After %s without an early retry', async (header, expected) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(now));
+    const env = setup();
+    await env.auth.connect();
+    const original = env.fetchMock.getMockImplementation()!;
+    env.fetchMock.mockImplementation(async (url, init) => {
+      if (String(url).includes('/calendar/v3/calendars/')) {
+        return new Response(JSON.stringify({ error: {} }), { status: 429, headers: { 'Retry-After': header } });
+      }
+      return original(url, init);
+    });
+    await expect(new GoogleCalendarService(env.auth, env.storage).getCalendar('student-a', 'calendar'))
+      .rejects.toMatchObject({ code: 'RATE_LIMIT', retryAfterMs: expected });
+    expect(env.fetchMock.mock.calls.filter(([url]) => String(url).includes('/calendar/v3/calendars/'))).toHaveLength(1);
+  });
+
+  it.each(['invalid', '-1', '1.5', '999999999999999999999'])(
+    'does not interpret invalid Retry-After %s as a delay',
+    async (header) => {
+      const env = setup();
+      await env.auth.connect();
+      const original = env.fetchMock.getMockImplementation()!;
+      env.fetchMock.mockImplementation(async (url, init) => String(url).endsWith('/calendars')
+        ? new Response('{}', { status: 429, headers: { 'Retry-After': header } }) : original(url, init));
+      await expect(new GoogleCalendarService(env.auth, env.storage).createCalendar('student-a'))
+        .rejects.toMatchObject({ code: 'RATE_LIMIT', retryAfterMs: undefined });
+    },
+  );
+
+  it.each(['dailyLimitExceeded', 'quotaExceeded', 'insufficientPermissions'])(
+    'does not retry a permanent 403 reason %s',
+    async (reason) => {
+      const env = setup();
+      await env.auth.connect();
+      const original = env.fetchMock.getMockImplementation()!;
+      env.fetchMock.mockImplementation(async (url, init) => String(url).includes('/calendar/v3/calendars/')
+        ? json({ error: { errors: [{ reason }] } }, 403) : original(url, init));
+      await expect(new GoogleCalendarService(env.auth, env.storage).getCalendar('student-a', 'calendar'))
+        .rejects.toMatchObject({ code: 'HTTP_403', reason });
+      expect(env.fetchMock.mock.calls.filter(([url]) => String(url).includes('/calendar/v3/calendars/'))).toHaveLength(1);
+    },
+  );
+
   it('does not invalidate a token for a Calendar network error', async () => {
     const env = setup();
     await env.auth.connect();

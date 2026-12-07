@@ -11,6 +11,18 @@ const record = (value: unknown): value is Record<string, unknown> => typeof valu
 type CalendarOperation = 'CREATE_CALENDAR' | 'GET_CALENDAR' | 'VERIFY_ACCESS' | 'CREATE_EVENT' | 'GET_EVENT' | 'PATCH_EVENT' | 'LIST_EVENTS';
 type AccessDiagnostic = { calendarToken?: string };
 
+function retryAfterMs(value: string | null, now: number): number | undefined {
+  if (value === null) return undefined;
+  const text = value.trim();
+  if (/^\d+$/.test(text)) {
+    const seconds = Number(text);
+    return Number.isSafeInteger(seconds) && Number.isSafeInteger(seconds * 1000) ? seconds * 1000 : undefined;
+  }
+  if (!/[a-z]/i.test(text)) return undefined;
+  const date = Date.parse(text);
+  return Number.isFinite(date) ? Math.max(0, date - now) : undefined;
+}
+
 async function authenticationReason(response: Response): Promise<string> {
   try {
     const data: unknown = await response.json();
@@ -31,11 +43,13 @@ export class GoogleCalendarError extends Error {
   readonly code: string;
   readonly status?: number;
   readonly reason?: string;
-  constructor(code: string, message: string, status?: number, reason?: string) {
+  readonly retryAfterMs?: number;
+  constructor(code: string, message: string, status?: number, reason?: string, retryAfter?: number) {
     super(message);
     this.code = code;
     this.status = status;
     this.reason = reason;
+    this.retryAfterMs = retryAfter;
   }
 }
 
@@ -115,11 +129,13 @@ export class GoogleCalendarService {
           // HTTP status is sufficient if Google supplies no JSON error body.
         }
         const rateLimited = response.status === 429 ||
-          (response.status === 403 && /^(rateLimitExceeded|userRateLimitExceeded|quotaExceeded|dailyLimitExceeded)$/i.test(reason));
+          (response.status === 403 && /^(rateLimitExceeded|userRateLimitExceeded)$/i.test(reason));
+        const retryAfter = retryAfterMs(response.headers.get('Retry-After'), Date.now());
+        const transient = rateLimited || [500, 502, 503, 504].includes(response.status);
         const cause = rateLimited ? 'RATE_LIMIT' : response.status === 403 ?
           (/^insufficientPermissions$/i.test(reason) ? 'INSUFFICIENT_PERMISSIONS' : 'PERMISSION_DENIED') : 'HTTP_ERROR';
         logger.warn(`CALENDAR_REQUEST_FAILED codigo=HTTP_${response.status} motivo=${cause}`);
-        if (safe && !refreshed && attempt < 2 && (rateLimited || response.status >= 500)) {
+        if (safe && !refreshed && attempt < 2 && transient && retryAfter === undefined) {
           await new Promise((resolve) => setTimeout(resolve, 250 * 2 ** attempt));
           continue;
         }
@@ -134,7 +150,7 @@ export class GoogleCalendarService {
         const message = messages[code] ?? (response.status >= 500
           ? 'Google Calendar no está disponible temporalmente.'
           : 'Google Calendar no pudo completar la solicitud.');
-        throw new GoogleCalendarError(code, `${message} (HTTP ${response.status}${reason ? `, motivo: ${reason}` : ''})`, response.status, reason || undefined);
+        throw new GoogleCalendarError(code, `${message} (HTTP ${response.status}${reason ? `, motivo: ${reason}` : ''})`, response.status, reason || undefined, retryAfter);
       }
     } catch (error) {
       if (refreshed) {
