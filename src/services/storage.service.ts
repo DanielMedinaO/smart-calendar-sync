@@ -12,10 +12,13 @@ import {
   type StoredSmartData,
 } from '../models/storage.model';
 import { getCurrentMonthRange } from '../utils/date';
-import { isCalendarAccountState, type CalendarAccountState } from '../models/google-calendar.model';
+import { isCalendarAccountState, type CalendarAccountState, type SyncResponse } from '../models/google-calendar.model';
+import type { SyncDestination } from './account-linking.service';
 
 const ACCOUNT_PREFIX = 'googleCalendarAccount:';
 const CLASS_OWNER_KEY = 'smartClassesOwner';
+export const AUTO_SYNC_PREFERENCE_KEY = 'autoSyncPreference';
+const AUTO_SYNC_RESULT_PREFIX = 'autoSyncResult:';
 
 /** The subset of `chrome.storage.StorageArea` used here, so tests can provide a fake. */
 export interface StorageArea {
@@ -129,6 +132,26 @@ export class StorageService {
 
   clearClassOwner(): Promise<void> {
     return this.#serial(() => this.#area.remove(CLASS_OWNER_KEY));
+  }
+
+  async isAutoSyncEnabled(destination: SyncDestination): Promise<boolean> {
+    const value = (await this.#area.get(AUTO_SYNC_PREFERENCE_KEY))[AUTO_SYNC_PREFERENCE_KEY];
+    return typeof value === 'object' && value !== null &&
+      'enabled' in value && value.enabled === true &&
+      'googleSub' in value && value.googleSub === destination.googleSub &&
+      'studentFingerprint' in value && value.studentFingerprint === destination.studentFingerprint;
+  }
+
+  setAutoSyncEnabled(destination: SyncDestination | null): Promise<void> {
+    return this.#serial(() => destination
+      ? this.#area.set({ [AUTO_SYNC_PREFERENCE_KEY]: { ...destination, enabled: true } })
+      : this.#area.remove(AUTO_SYNC_PREFERENCE_KEY));
+  }
+
+  saveAutoSyncResult(sub: string, result: SyncResponse): Promise<void> {
+    return this.#serial(() => this.#area.set({
+      [AUTO_SYNC_RESULT_PREFIX + sub]: { at: this.#now().toISOString(), result },
+    }));
   }
 
   async getFetchState(): Promise<StoredFetchState> {

@@ -20,6 +20,7 @@ import {
   requestCalendarStatus,
   requestCalendarSync,
   requestSmartClasses,
+  requestAutoSyncPreference,
   sendPing,
   unlinkAccounts,
 } from '../services/messaging';
@@ -30,6 +31,7 @@ import { formatDateTime } from '../utils/format';
 import { renderClassList, renderMessage, renderNextClass } from './render';
 import { describeCachedState, describeSmartStatus, type StatusState } from './status';
 import type { CalendarStatus } from '../models/google-calendar.model';
+import { AUTO_SYNC_PREFERENCE_KEY } from '../services/storage.service';
 
 type DiagnosticState = 'checking' | 'ok' | 'error';
 
@@ -68,6 +70,8 @@ const ui = {
   confirmationText: byId('sync-confirmation-text'),
   confirmSync: byId<HTMLButtonElement>('confirm-sync'),
   cancelSync: byId<HTMLButtonElement>('cancel-sync'),
+  autoSync: byId<HTMLInputElement>('auto-sync-enabled'),
+  autoSyncNotice: byId('auto-sync-notice'),
 };
 
 /** Last read of the stored data; the popup keeps no classes of its own. */
@@ -81,6 +85,26 @@ let calendarLoading = false;
 let googleLoading = false;
 let clearing = false;
 let confirmation: 'destination' | 'creation' | null = null;
+let autoSyncRevision = 0;
+
+async function updateAutoSync(enabled?: boolean): Promise<void> {
+  const revision = ++autoSyncRevision;
+  ui.autoSync.disabled = true;
+  try {
+    const active = await requestAutoSyncPreference(chrome.runtime, enabled);
+    if (revision !== autoSyncRevision) return;
+    ui.autoSync.checked = active;
+    ui.autoSyncNotice.textContent = active
+      ? 'Las clases se sincronizan después de recuperarlas.'
+      : 'Primero sincroniza manualmente y confirma el destino.';
+  } catch {
+    if (revision !== autoSyncRevision) return;
+    ui.autoSync.checked = false;
+    ui.autoSyncNotice.textContent = 'No se pudo comprobar o cambiar la sincronización automática. Conecta Google y confirma el destino.';
+  } finally {
+    if (revision === autoSyncRevision) ui.autoSync.disabled = false;
+  }
+}
 
 function updateButtons(): void {
   const busy = loading || calendarLoading || googleLoading || clearing;
@@ -201,6 +225,7 @@ async function syncCalendar(confirmCreation = false, confirmDestination = false)
     calendarLoading = false;
     updateButtons();
     ui.syncCalendar.setAttribute('aria-busy', 'false');
+    void updateAutoSync();
   }
 }
 
@@ -226,6 +251,7 @@ async function updateGoogle(
         (type !== MESSAGE_GET_GOOGLE_AUTH_STATUS || storageRevision === googleStorageRevision)) {
       renderGoogle(state);
       if (state.status === 'CONNECTED') void refreshCalendarStatus();
+      void updateAutoSync();
     }
   } catch {
     if (revision === googleRevision) {
@@ -388,6 +414,7 @@ chrome.runtime.onMessage.addListener((message: unknown, sender) => {
 });
 
 ui.refresh.addEventListener('click', () => void loadClasses());
+ui.autoSync.addEventListener('change', () => void updateAutoSync(ui.autoSync.checked));
 ui.connectGoogle.addEventListener('click', () => void updateGoogle(MESSAGE_CONNECT_GOOGLE));
 ui.disconnectGoogle.addEventListener('click', () => void updateGoogle(MESSAGE_DISCONNECT_GOOGLE));
 ui.syncCalendar.addEventListener('click', () => void syncCalendar());
@@ -410,6 +437,7 @@ ui.unlinkAccounts.addEventListener('click', () => {
     try {
       await unlinkAccounts(chrome.runtime);
       ui.calendarSyncStatus.textContent = 'Destino desvinculado. Los eventos existentes no se eliminan.';
+      void updateAutoSync();
     } catch {
       ui.calendarSyncStatus.textContent = 'No se pudo desvincular el destino.';
     } finally {
@@ -452,6 +480,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     if (!loading && STORAGE_KEY_CLASSES in changes) manualFailure = undefined;
     void refreshCache();
   }
+  if (AUTO_SYNC_PREFERENCE_KEY in changes) void updateAutoSync();
 });
 
 chrome.identity?.onSignInChanged?.addListener(() => {

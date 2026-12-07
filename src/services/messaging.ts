@@ -8,6 +8,8 @@ import {
   MESSAGE_GET_GOOGLE_CALENDAR_STATUS,
   MESSAGE_GET_CACHED_SMART_CLASSES,
   MESSAGE_GET_SMART_CLASSES,
+  MESSAGE_GET_AUTO_SYNC,
+  MESSAGE_SET_AUTO_SYNC,
   MESSAGE_PING,
   isPongMessage,
   isSmartClassesResponse,
@@ -118,4 +120,13 @@ export async function unlinkAccounts(runtime: MessageSender): Promise<void> {
   if (typeof response !== 'object' || response === null || !('ok' in response) || response.ok !== true) {
     throw new Error('No se pudo desvincular el destino.');
   }
+}
+
+  export async function requestAutoSyncPreference(runtime: MessageSender, enabled?: boolean): Promise<boolean> {
+    const response = await runtime.sendMessage(enabled === undefined
+      ? { type: MESSAGE_GET_AUTO_SYNC }
+      : { type: MESSAGE_SET_AUTO_SYNC, enabled });
+    if (typeof response !== 'object' || response === null || !('enabled' in response) ||
+        typeof response.enabled !== 'boolean') throw new Error('No se pudo actualizar la sincronización automática.');
+    return response.enabled;
 }

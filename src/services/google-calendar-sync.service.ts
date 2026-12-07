@@ -42,8 +42,10 @@ export class GoogleCalendarSyncService {
       try {
         ({ sub } = await this.#auth.getIdentityContext());
       } catch (error) {
-        await this.#linking.unlink();
-        await this.#storage.clearClassOwner();
+        if (!(error instanceof GoogleAuthError && error.status === 'AUTHORIZATION_REQUIRED')) {
+          await this.#linking.unlink();
+          await this.#storage.clearClassOwner();
+        }
         throw error;
       }
       const account = await this.#storage.getCalendarAccount(sub);
@@ -62,11 +64,23 @@ export class GoogleCalendarSyncService {
 
   sync(confirmCreation: boolean, confirmDestination: boolean, refresh: () => Promise<SyncFetchResult>,
     progress?: (phase: string) => void): Promise<SyncResponse> {
+    return this.#start(confirmCreation, confirmDestination, refresh, false, progress);
+  }
+
+  syncAutomatic(refresh: () => Promise<SyncFetchResult>): Promise<SyncResponse> {
+    return this.#start(false, false, refresh, true);
+  }
+
+  #start(confirmCreation: boolean, confirmDestination: boolean, refresh: () => Promise<SyncFetchResult>,
+    automatic: boolean, progress?: (phase: string) => void): Promise<SyncResponse> {
+    if (automatic && this.#running) return Promise.resolve({
+      ok: false, code: 'SYNC_IN_PROGRESS', message: 'Ya hay una sincronización en curso.',
+    });
     if (this.#running) return this.#running;
-    const pending = this.#run(confirmCreation, confirmDestination, refresh, progress).catch(async (error: unknown): Promise<SyncResponse> => {
+    const pending = this.#run(confirmCreation, confirmDestination, refresh, progress, automatic).catch(async (error: unknown): Promise<SyncResponse> => {
       const code = error instanceof GoogleCalendarError ? error.code : error instanceof GoogleAuthError ? error.status : 'SYNC_ERROR';
       if (code !== 'CONFIRM_DESTINATION' && code !== 'CONFIRM_CREATION') this.#pendingDestination = undefined;
-      if (error instanceof GoogleAuthError ||
+      if ((!automatic && error instanceof GoogleAuthError && error.status !== 'AUTHORIZATION_REQUIRED') ||
           (error instanceof GoogleCalendarError && (error.code === 'ACCOUNT_CHANGED' || error.code === 'CONTEXT_CHANGED'))) {
         if (error instanceof GoogleAuthError) logger.warn('identidad_google=false');
         await this.#linking.unlink();
@@ -77,12 +91,12 @@ export class GoogleCalendarSyncService {
         message: error instanceof Error ? error.message : 'No fue posible sincronizar con Google Calendar.' };
     });
     this.#running = pending;
-    void pending.finally(() => { if (this.#running === pending) this.#running = undefined; });
+    void pending.finally(() => { if (this.#running === pending) this.#running = undefined; }).catch(() => undefined);
     return pending;
   }
 
   async #run(confirmCreation: boolean, confirmDestination: boolean, refresh: () => Promise<SyncFetchResult>,
-    progress?: (phase: string) => void): Promise<SyncResponse> {
+    progress?: (phase: string) => void, automatic = false): Promise<SyncResponse> {
     progress?.('Verificando cuenta de Google...');
     const { sub } = await this.#auth.getIdentityContext();
     logger.info('identidad_google=true');
@@ -97,8 +111,10 @@ export class GoogleCalendarSyncService {
     try {
       fetched = await refresh();
     } catch (error) {
-      await this.#linking.unlink();
-      await this.#storage.clearClassOwner();
+      if (!automatic) {
+        await this.#linking.unlink();
+        await this.#storage.clearClassOwner();
+      }
       throw error;
     }
     if ((await this.#auth.getIdentityContext()).sub !== sub) {
@@ -118,6 +134,9 @@ export class GoogleCalendarSyncService {
     }
     const destination = { googleSub: sub, studentFingerprint: fetched.studentFingerprint };
     const needsAuthorization = !await this.#linking.matches(destination);
+    if (automatic && needsAuthorization) {
+      throw new GoogleCalendarError('ACCOUNT_LINK_REQUIRED', 'El destino ya no está autorizado. Sincroniza manualmente para confirmarlo.');
+    }
     if (needsAuthorization) await this.#linking.unlink();
     data = await this.#storage.getData();
     progress?.('Validando clases...');

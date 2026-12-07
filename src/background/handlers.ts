@@ -7,6 +7,8 @@ import {
   isUnlinkAccountsMessage,
   isGetGoogleCalendarStatusMessage,
   isGetLastSyncResultMessage,
+  isGetAutoSyncMessage,
+  isSetAutoSyncMessage,
   isGetCachedSmartClassesMessage,
   isGetSmartClassesMessage,
   isSmartFetchCompletedMessage,
@@ -22,6 +24,7 @@ import { StoragePersistenceError, type StorageService } from '../services/storag
 import type { GoogleAuthService } from '../services/google-auth.service';
 import type { GoogleCalendarSyncService, SyncFetchResult } from '../services/google-calendar-sync.service';
 import type { AccountLinkingService } from '../services/account-linking.service';
+import { GoogleCalendarError } from '../services/google-calendar.service';
 import { logger } from '../utils/logger';
 
 export interface BackgroundDeps {
@@ -141,7 +144,7 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
       const linking = deps.linking;
       const fingerprint = saved.success && fetched.studentDocument && linking
         ? await linking.fingerprint(fetched.studentDocument) : null;
-      if (await invalidateChangedDestination(fingerprint, owner) && (!fingerprint || !owner)) {
+      if (saved.success && owner && await invalidateChangedDestination(fingerprint, owner) && !fingerprint) {
         await storage.clearClassOwner();
       }
       if (saved.success && identityError) {
@@ -181,6 +184,43 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
     return { data, fetchState, smartTabOpen };
   }
 
+  async function currentDestination() {
+    const linked = await deps.linking?.get();
+    if (!linked) return null;
+    const { sub } = await deps.googleAuth.getIdentityContext();
+    return linked.googleSub === sub ? linked : null;
+  }
+
+  async function triggerAutoSync(fetched: SyncFetchResult): Promise<void> {
+    if (!deps.calendarSync || !deps.linking || !fetched.response.success || !fetched.studentFingerprint) return;
+    const linking = deps.linking;
+    try {
+      const destination = await linking.get();
+      if (!destination || !await storage.isAutoSyncEnabled(destination)) return;
+      if (destination.studentFingerprint !== fetched.studentFingerprint) return;
+      const result = await deps.calendarSync.syncAutomatic(async () => {
+        if (!await storage.isAutoSyncEnabled(destination) || !await linking.matches(destination)) {
+          throw new GoogleCalendarError('ACCOUNT_LINK_REQUIRED', 'El destino ya no está autorizado.');
+        }
+        const { sub } = await deps.googleAuth.getIdentityContext();
+        if (sub !== destination.googleSub) {
+          throw new GoogleCalendarError('ACCOUNT_CHANGED', 'La cuenta de Google cambió.');
+        }
+        if (!await fetched.verifyStudent()) {
+          throw new GoogleCalendarError('CONTEXT_CHANGED', 'La sesión de SchoolPack cambió o no está disponible.');
+        }
+        if (!fetched.response.success) throw new GoogleCalendarError('SYNC_ERROR', 'No hay clases válidas.');
+        await storage.saveClassOwner(sub, fetched.response.fetchedAt, fetched.response.classes);
+        return fetched;
+      });
+      await storage.saveAutoSyncResult(destination.googleSub, result);
+      if (result.ok) logger.info(`auto_sync exito=${result.result.failed === 0} creadas=${result.result.created} existentes=${result.result.alreadyExists} fallidas=${result.result.failed}`);
+      else logger.warn(`auto_sync exito=false codigo=${result.code}`);
+    } catch (error) {
+      logger.error(`auto_sync exito=false codigo=${error instanceof GoogleCalendarError ? error.code : 'AUTO_SYNC_FAILED'}`);
+    }
+  }
+
   async function startAutomatic(tabId: number): Promise<SmartFetchStartedResponse> {
     if (deps.calendarSync?.syncing) return { granted: false };
     return { granted: await storage.beginFetch({ tabId }) };
@@ -196,7 +236,7 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
     }
     logger.info('auto_report etapa=mensaje_valido');
 
-    // Automatic results are stored unbound: only a confirmed sync binds them to an account.
+    // Automatic results remain unbound until the authorized context is verified.
     let sub: string | undefined;
     let identityKnown = false;
     try {
@@ -213,7 +253,7 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
     const saved = await persist(response);
     logger.info(`auto_report etapa=persistencia exito=${saved.success === response.success}`);
 
-    if (deps.linking) {
+    if (saved.success && deps.linking) {
       try {
         const linked = await deps.linking.get();
         logger.info(`auto_report etapa=vinculacion existente=${linked !== null}`);
@@ -238,6 +278,27 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
       }
     }
 
+    if (saved.success && studentDocument && deps.linking && deps.calendarSync) {
+      try {
+        const fingerprint = await deps.linking.fingerprint(studentDocument);
+        const linking = deps.linking;
+        await triggerAutoSync({
+          response: saved, studentFingerprint: fingerprint,
+          verifyStudent: async () => {
+            try {
+              const document = await requestStudentDocument(tabs, tabId);
+              return document !== null && await linking.fingerprint(document) === fingerprint;
+            } catch {
+              logger.warn('codigo=STUDENT_IDENTITY_UNAVAILABLE');
+              return false;
+            }
+          },
+        });
+      } catch {
+        logger.error('auto_sync exito=false codigo=FINGERPRINT_FAILED');
+      }
+    }
+
     const ok = saved.success === response.success && (saved.success || saved.errorCode !== 'PERSISTENCE_ERROR');
     logger.info(`auto_report etapa=respuesta ok=${ok}`);
     return ok;
@@ -254,6 +315,25 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
     }
     if (isGetGoogleAuthStatusMessage(message)) {
       return fromPopup(sender) ? deps.googleAuth.getConnectionStatus() : undefined;
+    }
+    if (isGetAutoSyncMessage(message)) {
+      if (!fromPopup(sender)) return undefined;
+      return (deps.linking?.get() ?? Promise.resolve(null)).then(async (destination) => ({
+        enabled: destination !== null && await storage.isAutoSyncEnabled(destination),
+      }));
+    }
+    if (isSetAutoSyncMessage(message)) {
+      if (!fromPopup(sender) || !deps.linking) return undefined;
+      return (async () => {
+        if (!message.enabled) {
+          await storage.setAutoSyncEnabled(null);
+          return { enabled: false };
+        }
+        const destination = await currentDestination();
+        if (!destination) throw new Error('Conecta Google y confirma primero el destino mediante una sincronización manual.');
+        await storage.setAutoSyncEnabled(destination);
+        return { enabled: true };
+      })();
     }
     if (isSyncGoogleCalendarMessage(message)) {
       return fromPopup(sender) && deps.calendarSync
@@ -278,7 +358,10 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
       if (deps.calendarSync?.syncing) return Promise.resolve({
         success: false, errorCode: 'UNKNOWN', errorMessage: 'Espera a que termine la sincronización.', fetchedAt: new Date().toISOString(),
       });
-      return runManualFetch().then((result) => result.response);
+      return runManualFetch().then(async (result) => {
+        await triggerAutoSync(result);
+        return result.response;
+      });
     }
     if (isGetCachedSmartClassesMessage(message)) {
       return fromExtensionPage(sender) ? readCache() : undefined;
