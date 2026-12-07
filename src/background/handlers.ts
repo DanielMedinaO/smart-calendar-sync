@@ -18,7 +18,7 @@ import {
 import type { CachedSmartClassesResponse } from '../models/storage.model';
 import { SMART_ORIGIN } from '../services/smart-constants';
 import { isSmartTabUrl, requestSmartClassesWithContext, requestStudentDocument, type TabsApi } from '../services/smart-tabs.service';
-import type { StorageService } from '../services/storage.service';
+import { StoragePersistenceError, type StorageService } from '../services/storage.service';
 import type { GoogleAuthService } from '../services/google-auth.service';
 import type { GoogleCalendarSyncService, SyncFetchResult } from '../services/google-calendar-sync.service';
 import type { AccountLinkingService } from '../services/account-linking.service';
@@ -82,8 +82,9 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
       else await storage.saveFailure(response);
       logger.info(`persistencia=true clases=${response.success ? response.classes.length : 0}`);
       return response;
-    } catch {
-      logger.error('persistencia=false codigo=PERSISTENCE_ERROR');
+    } catch (error) {
+      const stage = error instanceof StoragePersistenceError ? error.stage : 'UNEXPECTED';
+      logger.error(`persistencia=false codigo=PERSISTENCE_ERROR causa=${stage}`);
       try { await storage.endFetch(); } catch { logger.error('codigo=FETCH_LEASE_RELEASE_FAILED'); }
       return { success: false, errorCode: 'PERSISTENCE_ERROR',
         errorMessage: 'No se pudieron guardar y verificar las clases. Vuelve a intentarlo.', fetchedAt: new Date().toISOString() };

@@ -4,6 +4,7 @@ import type { SmartClass } from '../src/models/smart-class.model';
 import { createFakeArea } from './fixtures/fake-storage';
 import {
   FETCH_LEASE_MS,
+  StoragePersistenceError,
   StorageService,
   isFetchInProgress,
 } from '../src/services/storage.service';
@@ -94,6 +95,31 @@ describe('StorageService', () => {
     await storage.saveSuccess(success([CLASS]));
     await storage.clear();
     expect(area.data).toEqual({});
+  });
+});
+
+describe('save verification', () => {
+  it('accepts the same data read back with another key order', async () => {
+    const area = createFakeArea();
+    const set = area.set;
+    area.set = async (items) => {
+      await set(items);
+      const stored = area.data.smartClasses as Record<string, unknown>;
+      area.data.smartClasses = Object.fromEntries(Object.entries(stored).reverse());
+    };
+    await expect(new StorageService(area).saveSuccess(success([CLASS]))).resolves.toBeUndefined();
+  });
+
+  it('reports a specific cause when the read-back differs or the write fails', async () => {
+    const area = createFakeArea();
+    const set = area.set;
+    area.set = async (items) => {
+      await set(items);
+      area.data.smartClasses = { ...(area.data.smartClasses as object), fetchedAt: 'other' };
+    };
+    await expect(new StorageService(area).saveSuccess(success([CLASS]))).rejects.toMatchObject({ stage: 'READ_BACK_MISMATCH' });
+    area.set = async () => { throw new Error('quota'); };
+    await expect(new StorageService(area).saveSuccess(success([CLASS]))).rejects.toBeInstanceOf(StoragePersistenceError);
   });
 });
 

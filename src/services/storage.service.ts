@@ -33,6 +33,23 @@ export function isFetchInProgress(state: StoredFetchState, nowMs: number): boole
   return Number.isFinite(startedMs) && nowMs - startedMs < FETCH_LEASE_MS;
 }
 
+/** Failure of the persistence stage; `stage` is a fixed code, never data. */
+export class StoragePersistenceError extends Error {
+  readonly stage: 'WRITE_FAILED' | 'READ_BACK_INVALID' | 'READ_BACK_MISMATCH' | 'OWNER_MISMATCH';
+  constructor(stage: 'WRITE_FAILED' | 'READ_BACK_INVALID' | 'READ_BACK_MISMATCH' | 'OWNER_MISMATCH') {
+    super(stage);
+    this.stage = stage;
+  }
+}
+
+/** JSON with sorted keys: storage may return the same data with another key order. */
+function canonical(value: unknown): string {
+  return JSON.stringify(value, (_key, item: unknown) =>
+    typeof item === 'object' && item !== null && !Array.isArray(item)
+      ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : item);
+}
+
 function toStoredClass(smartClass: SmartClassesSuccess['classes'][number]): StoredSmartClass {
   const { notes: _notes, ...rest } = smartClass;
   return rest;
@@ -151,15 +168,20 @@ export class StorageService {
         queryRange,
         lastSuccessfulFetch: result.fetchedAt,
       };
-      await this.#area.remove(CLASS_OWNER_KEY);
-      await this.#area.set({
-        [STORAGE_KEY_CLASSES]: data,
-        ...(owner ? { [CLASS_OWNER_KEY]: { sub: owner, fetchedAt: result.fetchedAt } } : {}),
-      });
+      try {
+        await this.#area.remove(CLASS_OWNER_KEY);
+        await this.#area.set({
+          [STORAGE_KEY_CLASSES]: data,
+          ...(owner ? { [CLASS_OWNER_KEY]: { sub: owner, fetchedAt: result.fetchedAt } } : {}),
+        });
+      } catch {
+        throw new StoragePersistenceError('WRITE_FAILED');
+      }
       const saved = await this.getData();
-      if (JSON.stringify(saved) !== JSON.stringify(data) ||
-          (owner !== undefined && !await this.classesBelongTo(owner, result.fetchedAt))) {
-        throw new Error('No se pudieron verificar las clases almacenadas.');
+      if (saved === null) throw new StoragePersistenceError('READ_BACK_INVALID');
+      if (canonical(saved) !== canonical(data)) throw new StoragePersistenceError('READ_BACK_MISMATCH');
+      if (owner !== undefined && !await this.classesBelongTo(owner, result.fetchedAt)) {
+        throw new StoragePersistenceError('OWNER_MISMATCH');
       }
       await this.#writeState({ ...IDLE_FETCH_STATE });
     });
