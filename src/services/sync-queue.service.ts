@@ -138,7 +138,9 @@ export class SyncQueueService<T, A> {
   /** Reclaims interrupted jobs once at worker startup, not during an active run. */
   async recover(): Promise<void> {
     await this.#transaction(async () => {
-      const jobs = await this.#read();
+      // Older versions incorrectly persisted empty schedules as permanent failures.
+      const jobs = (await this.#read()).filter((job) =>
+        job.state !== 'failed' || (job.errorCode !== 'NO_CLASSES' && job.errorCode !== 'NO_FUTURE_CLASSES'));
       for (const job of jobs) {
         if (job.state === 'processing') {
           job.state = job.attempts >= MAX_ATTEMPTS ? 'failed' : 'pending';

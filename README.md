@@ -69,6 +69,7 @@ El engranaje abre Configuración, con estado de Google, destino, recordatorios a
 4. Se muestran las clases creadas, existentes, restauradas, fallidas y omitidas, y el resultado de la próxima clase. El resultado se guarda por cuenta; una sincronización parcial no reemplaza la fecha de la última sincronización totalmente exitosa.
 
 Si la consulta válida no contiene clases futuras, se informa como un estado normal y no se crea ni modifica ningún calendario. Una consulta con clases inválidas sigue mostrando un error.
+Al iniciar, la extensión descarta los antiguos fallos de cola que clasificaban la ausencia de clases como error; la próxima consulta vuelve a verificar el estado.
 
 El calendario se llama **SMART – English Classes**, con zona `America/Bogota`. Cada evento usa un SHA-256 de nivel, número, inicio, fin y sede como ID y propiedades privadas para reconocer eventos gestionados por la extensión. Los eventos nuevos incluyen una referencia aleatoria y opaca a la vinculación local, sin datos personales. Ante un 409 se consulta el evento y se comprueban su ID, fingerprint, procedencia, estado y contexto. Si está cancelado, no es una excepción recurrente y la clase figura en una consulta completa, reciente y vinculada, se intenta restaurar con el mismo ID y los campos gestionados actuales. Se usa el ETag cuando está disponible; ante un 412 se vuelve a consultar y validar antes de un único reintento. Una respuesta que no confirme la restauración se informa como fallo, sin crear duplicados ni borrar eventos.
 

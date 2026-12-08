@@ -38,6 +38,21 @@ describe('persistent sync queue', () => {
     expect(env.area.data[SYNC_QUEUE_KEY]).toEqual([]);
   });
 
+  it('removes obsolete empty-schedule failures during recovery without discarding other jobs', async () => {
+    const env = setup();
+    const job = (errorCode: string, state: 'failed' | 'blocked' = 'failed'): SyncJob =>
+      ({ id: crypto.randomUUID(), context, state, attempts: 1, nextAttemptAt: null, errorCode });
+    const blocked = job('ACCOUNT_LINK_REQUIRED', 'blocked');
+    const invalid = job('INCOMPLETE_CLASSES');
+    const network = job('NETWORK');
+    await env.area.set({ [SYNC_QUEUE_KEY]: [job('NO_CLASSES'), job('NO_FUTURE_CLASSES'), blocked, invalid, network] });
+    const queue = new SyncQueueService(env.area, env.alarm, vi.fn(), env.now);
+    await queue.recover();
+    expect(env.area.data[SYNC_QUEUE_KEY]).toEqual([blocked, invalid, network]);
+    await queue.recover();
+    expect(env.area.data[SYNC_QUEUE_KEY]).toEqual([blocked, invalid, network]);
+  });
+
   it('persists exponential backoff and honors Retry-After even when another request arrives', async () => {
     const env = setup();
     const execute = vi.fn()

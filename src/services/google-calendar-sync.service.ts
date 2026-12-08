@@ -52,7 +52,7 @@ export class GoogleCalendarSyncService {
         await this.#storage.clearClassOwner();
       }
       const recentFailure = automatic && !automatic.result.ok &&
-        !['AUTHORIZATION_REQUIRED', 'HTTP_401'].includes(automatic.result.code) &&
+        !['AUTHORIZATION_REQUIRED', 'HTTP_401', 'NO_CLASSES', 'NO_FUTURE_CLASSES'].includes(automatic.result.code) &&
         Date.parse(automatic.at) >= Date.parse(account?.lastResult?.syncedAt ?? '1970-01-01T00:00:00Z')
         ? automatic.result.message : null;
       return { linked: destination?.googleSub === sub, calendar: account?.calendar ?? null, lastResult: account?.lastResult ?? null,
@@ -160,7 +160,7 @@ export class GoogleCalendarSyncService {
     progress?.('Validando clases...');
     if (!data) {
       if (needsAuthorization) await this.#storage.clearClassOwner();
-      throw new GoogleCalendarError('NO_CLASSES', 'No hay clases disponibles en la sesión actual de SchoolPack.');
+      throw new GoogleCalendarError('INCOMPLETE_CLASSES', 'No se pudieron verificar los datos de la consulta de SchoolPack.');
     }
     const now = Date.now();
     const fetchedAtMs = Date.parse(data.fetchedAt);
@@ -240,7 +240,7 @@ export class GoogleCalendarSyncService {
         if (index === 0) nextInvalid = true;
       }
     }
-    if (!events.length) throw new GoogleCalendarError('NO_FUTURE_CLASSES', 'No hay clases futuras válidas para sincronizar.');
+    if (!events.length) throw new GoogleCalendarError('INCOMPLETE_CLASSES', 'No se pudieron validar las clases de la consulta de SchoolPack.');
     const verifyDestination = async (): Promise<void> => {
       if (!await fetched.verifyStudent() || await this.#linking.context(destination, false) !== syncContext) {
         await this.#linking.unlink();

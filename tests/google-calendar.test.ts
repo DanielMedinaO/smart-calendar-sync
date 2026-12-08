@@ -110,6 +110,15 @@ describe('CalendarEventMapper', () => {
 });
 
 describe('Google Calendar sync', () => {
+  it.each(['NO_CLASSES', 'NO_FUTURE_CLASSES'])('does not present a legacy %s automatic result as an error', async (code) => {
+    const env = setup();
+    await env.auth.connect();
+    await env.storage.saveAutoSyncResult('student-a', { ok: false, code, message: 'Error anterior' });
+    expect(await env.build().status()).toMatchObject({ error: null });
+    await env.storage.saveAutoSyncResult('student-a', { ok: false, code: 'INCOMPLETE_CLASSES', message: 'Consulta incompleta' });
+    expect(await env.build().status()).toMatchObject({ error: 'Consulta incompleta' });
+  });
+
   it('handles a manual empty schedule without linking or creating a calendar', async () => {
     vi.setSystemTime(new Date(now));
     const env = setup();
@@ -543,6 +552,19 @@ describe('Google Calendar sync', () => {
       expect(env.area.data.syncQueue).toEqual([]);
     });
 
+    it('recovers a legacy empty-schedule failure even after the destination is unlinked', async () => {
+      const env = await prepare();
+      const context = await env.linking.context(env.destination, true);
+      await env.area.set({ syncQueue: [{ id: crypto.randomUUID(), context, state: 'failed',
+        attempts: 1, nextAttemptAt: null, errorCode: 'NO_FUTURE_CLASSES' }] });
+      await env.storage.saveAutoSyncResult('student-a', { ok: false, code: 'NO_FUTURE_CLASSES', message: 'No hay clases futuras.' });
+      await env.linking.unlink();
+      await env.handler.queue!.recover();
+      expect(await env.handler({ type: 'GET_QUEUE_DIAGNOSTICS' }, popup)).toMatchObject({ counts: { failed: 0 } });
+      expect(await env.handler({ type: 'GET_GOOGLE_CALENDAR_STATUS' }, popup)).toMatchObject({ linked: false, error: null });
+      expect(env.area.data.syncQueue).toEqual([]);
+    });
+
     it.each([
       ['empty', []],
       ['past', [{ ...item, startTime: '2026-12-06T18:00:00-05:00', endTime: '2026-12-06T19:30:00-05:00' }]],
@@ -563,7 +585,7 @@ describe('Google Calendar sync', () => {
     it('does not treat invalid future classes as an empty schedule', async () => {
       const env = await prepare();
       await env.report({ ...response, classes: [{ ...item, campus: null }] });
-      expect(env.area.data.syncQueue).toMatchObject([{ state: 'failed', errorCode: 'NO_FUTURE_CLASSES' }]);
+      expect(env.area.data.syncQueue).toMatchObject([{ state: 'failed', errorCode: 'INCOMPLETE_CLASSES' }]);
       expect(env.writes()).toHaveLength(0);
     });
 
