@@ -23,6 +23,8 @@ describe('persistent sync queue', () => {
     expect(summary).toEqual({ counts: { pending: 0, processing: 0, retry: 1, blocked: 1, failed: 0 },
       nextRetry: 1234, errorCode: 'NO_SMART_TAB' });
     expect(JSON.stringify(summary)).not.toContain(context);
+    expect(await queue.summary(null)).toMatchObject({ counts: { blocked: 1, retry: 0 }, errorCode: 'NO_SMART_TAB' });
+    expect(await queue.summary(context)).toMatchObject({ counts: { blocked: 0, retry: 1 }, errorCode: 'NETWORK' });
   });
   it('persists and recovers an interrupted job in a new processor', async () => {
     const env = setup();

@@ -100,12 +100,14 @@ function diagnosticRows(): [string, string][] {
     ['Trabajos esperando reintento', count(queueState?.counts.retry)],
     ['Trabajos bloqueados', count(queueState?.counts.blocked)],
     ['Trabajos fallidos', count(queueState?.counts.failed)],
+    ['Trabajos fallidos del destino actual', count(queueState?.current.counts.failed)],
     ['Trabajos completados', 'No disponible'],
     ['Última recuperación de SchoolPack', date(cache?.data?.lastSuccessfulFetch)],
     ['Último intento de sincronización', 'No disponible'],
     ['Última sincronización exitosa', date(calendarState?.lastSuccessfulResult?.syncedAt)],
     ['Próximo reintento', date(queueState?.nextRetry)],
     ['Código del último error', queueState?.errorCode ?? 'No disponible'],
+    ['Código del último error del destino actual', queueState?.current.errorCode ?? 'No disponible'],
   ];
 }
 
@@ -253,8 +255,8 @@ function renderCalendar(status: CalendarStatus): void {
     'Aún no hay una sincronización exitosa.';
   renderPresentation();
   if (calendarLoading) return;
-  const queueBusy = queueState && (queueState.counts.pending || queueState.counts.processing ||
-    queueState.counts.retry || queueState.counts.blocked || queueState.counts.failed);
+  const queueBusy = queueState && (queueState.current.counts.pending || queueState.counts.processing ||
+    queueState.current.counts.retry || queueState.current.counts.blocked || queueState.current.counts.failed);
   ui.calendarSyncStatus.textContent = queueBusy ? describeSynchronization(authState, status, queueState, cache).title + '.' :
     status.error ?? (status.syncing
     ? 'Sincronizando…'

@@ -388,7 +388,9 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
         message.type === MESSAGE_GET_QUEUE_DIAGNOSTICS) {
       return fromPopup(sender) && queue ? (async () => {
         const summary = await queue.summary();
+        const current = await queue.summary(await currentContext(false));
         return { ...summary, errorCode: summary.errorCode && isDiagnosticErrorCode(summary.errorCode) ? summary.errorCode : null,
+          current: { ...current, errorCode: current.errorCode && isDiagnosticErrorCode(current.errorCode) ? current.errorCode : null },
           alarms: deps.getQueueAlarms ? await deps.getQueueAlarms() : null };
       })() : undefined;
     }

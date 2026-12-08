@@ -565,6 +565,23 @@ describe('Google Calendar sync', () => {
       expect(env.area.data.syncQueue).toEqual([]);
     });
 
+    it('reports the active unlinked context separately from a failed previous destination', async () => {
+      const env = await prepare();
+      const context = await env.linking.context(env.destination, true);
+      await env.linking.unlink();
+      await env.area.set({ syncQueue: [
+        { id: crypto.randomUUID(), context, state: 'failed', attempts: 1, nextAttemptAt: null, errorCode: 'EVENT_SYNC_FAILED' },
+        { id: crypto.randomUUID(), context: null, state: 'blocked', attempts: 1, nextAttemptAt: null, errorCode: 'CONTENT_SCRIPT_UNAVAILABLE' },
+      ] });
+      expect(await env.handler({ type: 'GET_QUEUE_DIAGNOSTICS' }, popup)).toMatchObject({
+        counts: { failed: 1, blocked: 1 },
+        current: { counts: { failed: 0, blocked: 1 }, errorCode: 'CONTENT_SCRIPT_UNAVAILABLE' },
+      });
+      expect(await env.handler({ type: 'GET_GOOGLE_CALENDAR_STATUS' }, popup)).toMatchObject({
+        linked: false, error: 'La sincronización necesita tu atención.',
+      });
+    });
+
     it.each([
       ['empty', []],
       ['past', [{ ...item, startTime: '2026-12-06T18:00:00-05:00', endTime: '2026-12-06T19:30:00-05:00' }]],

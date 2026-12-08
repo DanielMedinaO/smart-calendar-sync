@@ -168,9 +168,10 @@ export class SyncQueueService<T, A> {
 
   get busy(): boolean { return this.#draining !== undefined; }
 
-  async summary(): Promise<{ counts: Record<SyncJobState, number>; nextRetry: number | null; errorCode: string | null }> {
+  async summary(context?: string | null): Promise<{ counts: Record<SyncJobState, number>; nextRetry: number | null; errorCode: string | null }> {
     return this.#transaction(async () => {
-      const jobs = await this.#read();
+      const all = await this.#read();
+      const jobs = context === undefined ? all : all.filter((job) => job.context === context);
       const counts: Record<SyncJobState, number> = { pending: 0, processing: 0, retry: 0, blocked: 0, failed: 0 };
       for (const job of jobs) counts[job.state]++;
       const retries = jobs.flatMap((job) => job.nextAttemptAt === null ? [] : [job.nextAttemptAt]);

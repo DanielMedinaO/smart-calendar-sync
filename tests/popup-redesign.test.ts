@@ -19,8 +19,10 @@ describe('popup views and diagnostics', () => {
         case 'GET_GOOGLE_AUTH_STATUS': return { status: 'CONNECTED', connectionRequested: true, message: null };
         case 'GET_GOOGLE_CALENDAR_STATUS': return { linked: true, calendar: { id: 'secret-calendar-id', summary: 'Personal name' },
           lastResult: null, lastSuccessfulResult: null, syncing: false, error: null };
-        case 'GET_QUEUE_DIAGNOSTICS': return { counts: { pending: 0, processing, retry: 0, blocked: 0, failed: 0 },
-          nextRetry: null, errorCode: null, alarms: true };
+        case 'GET_QUEUE_DIAGNOSTICS': {
+          const summary = { counts: { pending: 0, processing, retry: 0, blocked: 0, failed: 0 }, nextRetry: null, errorCode: null };
+          return { ...summary, current: summary, alarms: true };
+        }
         case 'CLEAR_SMART_DATA': return { ok: true };
         case 'UNLINK_ACCOUNTS': return { ok: true };
         case 'DISCONNECT_GOOGLE': return { status: 'DISCONNECTED', connectionRequested: false, message: null };
@@ -80,8 +82,11 @@ describe('popup views and diagnostics', () => {
         case 'GET_GOOGLE_AUTH_STATUS': return { status: 'CONNECTED', connectionRequested: true, message: null };
         case 'GET_GOOGLE_CALENDAR_STATUS': return { linked: true, calendar: { id: 'private', summary: 'Calendar' },
           lastResult: result, lastSuccessfulResult: result, syncing: false, error: null };
-        case 'GET_QUEUE_DIAGNOSTICS': return { counts: { pending: 0, processing: Number(state === 'processing'), retry: Number(state === 'retry'), blocked: 0, failed: 0 },
-          nextRetry: state === 'retry' ? 1800000000000 : null, errorCode: state === 'retry' ? 'NETWORK' : null, alarms: true };
+        case 'GET_QUEUE_DIAGNOSTICS': {
+          const summary = { counts: { pending: 0, processing: Number(state === 'processing'), retry: Number(state === 'retry'), blocked: 0, failed: 0 },
+            nextRetry: state === 'retry' ? 1800000000000 : null, errorCode: state === 'retry' ? 'NETWORK' : null };
+          return { ...summary, current: summary, alarms: true };
+        }
         default: throw new Error('Unexpected message');
       }
     });
@@ -102,5 +107,32 @@ describe('popup views and diagnostics', () => {
     await vi.waitFor(() => expect(document.getElementById('sync-title')?.textContent).toBe('Reintento programado'));
     expect(document.getElementById('calendar-sync-status')?.textContent).not.toContain('Calendario actualizado');
     expect(send.mock.calls.some(([m]) => m.type === 'SYNC_GOOGLE_CALENDAR')).toBe(false);
+  });
+
+  it('shows the current SchoolPack blockage instead of a failure from an old destination', async () => {
+    document.body.innerHTML = /<body>([\s\S]*)<\/body>/.exec(indexHtml)?.[1] ?? '';
+    const counts = { pending: 0, processing: 0, retry: 0, blocked: 1, failed: 1 };
+    const send = vi.fn(async (message: { type: string }): Promise<unknown> => {
+      switch (message.type) {
+        case 'PING': return { type: 'PONG', timestamp: 1 };
+        case 'GET_CACHED_SMART_CLASSES': return { data: { schemaVersion: 1, classes: [], fetchedAt: '2026-12-07T11:00:00Z',
+          lastSuccessfulFetch: '2026-12-07T11:00:00Z', queryRange: { from: '2026-12-01', to: '2026-12-31' } },
+          smartTabOpen: true, fetchState: { schemaVersion: 1, status: 'idle', startedAt: null, tabId: null, lastError: null } };
+        case 'GET_GOOGLE_AUTH_STATUS': return { status: 'CONNECTED', connectionRequested: true, message: null };
+        case 'GET_GOOGLE_CALENDAR_STATUS': return { linked: false, calendar: null, lastResult: null,
+          lastSuccessfulResult: null, syncing: false, error: 'La sincronización necesita tu atención.' };
+        case 'GET_QUEUE_DIAGNOSTICS': return { counts, nextRetry: null, errorCode: 'CONTENT_SCRIPT_UNAVAILABLE', alarms: true,
+          current: { counts: { ...counts, failed: 0 }, nextRetry: null, errorCode: 'CONTENT_SCRIPT_UNAVAILABLE' } };
+        default: throw new Error('Unexpected message');
+      }
+    });
+    vi.stubGlobal('chrome', { runtime: { id: 'ext', sendMessage: send, getManifest: () => ({ version: '0.4.0' }),
+      onMessage: { addListener: vi.fn() } }, storage: { onChanged: { addListener: vi.fn() } }, tabs: { create: vi.fn() } });
+    vi.useFakeTimers({ toFake: ['setInterval'] });
+    vi.resetModules();
+    await import('../src/popup/main');
+    await vi.waitFor(() => expect(document.getElementById('sync-title')?.textContent).toBe('Esperando SchoolPack'));
+    expect(document.getElementById('calendar-sync-status')?.textContent).toBe('Esperando SchoolPack.');
+    expect(document.getElementById('next-class')?.textContent).toContain('No hay clases próximas');
   });
 });

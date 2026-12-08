@@ -22,10 +22,14 @@ import { isGoogleAuthState, type GoogleAuthState } from '../models/google-auth.m
 import { isCalendarStatus, isSyncResponse, type CalendarStatus, type SyncResponse } from '../models/google-calendar.model';
 import type { SyncJobState } from './sync-queue.service';
 
-export interface QueueDiagnostics {
+export interface QueueSummary {
   counts: Record<SyncJobState, number>;
   nextRetry: number | null;
   errorCode: string | null;
+}
+
+export interface QueueDiagnostics extends QueueSummary {
+  current: QueueSummary;
   alarms: boolean | null;
 }
 
@@ -33,20 +37,25 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
+function isQueueSummary(value: unknown): value is QueueSummary {
+  if (!isRecord(value) || !isRecord(value.counts)) return false;
+  const counts = value.counts;
+  return (
+      (['pending', 'processing', 'retry', 'blocked', 'failed'] as const).every((key) =>
+        key in counts && typeof counts[key] === 'number' &&
+        Number.isSafeInteger(counts[key]) && counts[key] >= 0) &&
+      (value.nextRetry === null || (typeof value.nextRetry === 'number' && Number.isFinite(value.nextRetry))) &&
+      (value.errorCode === null || (typeof value.errorCode === 'string' && isDiagnosticErrorCode(value.errorCode)))
+  );
+}
+
 export async function requestQueueDiagnostics(runtime: MessageSender): Promise<QueueDiagnostics> {
   const value = await runtime.sendMessage({ type: MESSAGE_GET_QUEUE_DIAGNOSTICS });
-  const counts = typeof value === 'object' && value !== null && 'counts' in value ? value.counts : undefined;
-  if (typeof value !== 'object' || value === null || !('counts' in value) ||
-      !isRecord(counts) ||
-      !(['pending', 'processing', 'retry', 'blocked', 'failed'] as const).every((key) =>
-        key in counts && typeof counts[key] === 'number' &&
-        Number.isSafeInteger(counts[key]) && counts[key] >= 0) ||
-      !('nextRetry' in value) || !(value.nextRetry === null || (typeof value.nextRetry === 'number' && Number.isFinite(value.nextRetry))) ||
-      !('errorCode' in value) || !(value.errorCode === null || (typeof value.errorCode === 'string' && isDiagnosticErrorCode(value.errorCode))) ||
-      !('alarms' in value) || !(value.alarms === null || typeof value.alarms === 'boolean')) {
+  if (!isQueueSummary(value) || !isRecord(value) || !isQueueSummary(value.current) ||
+      !(value.alarms === null || typeof value.alarms === 'boolean')) {
     throw new Error('Respuesta inválida del diagnóstico de la cola.');
   }
-  return value as QueueDiagnostics;
+  return { ...value, current: value.current, alarms: value.alarms };
 }
 
 /** Subset of `chrome.runtime` needed here, so it can be faked in tests. */
