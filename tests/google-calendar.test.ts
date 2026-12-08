@@ -110,6 +110,36 @@ describe('CalendarEventMapper', () => {
 });
 
 describe('Google Calendar sync', () => {
+  it('handles a manual empty schedule without linking or creating a calendar', async () => {
+    vi.setSystemTime(new Date(now));
+    const env = setup();
+    await env.auth.connect();
+    const response = { success: true as const, classes: [], fetchedAt: now, skippedCount: 0 };
+    await env.storage.saveSuccess(response, undefined, 'student-a');
+    const sync = new GoogleCalendarSyncService(env.auth, new GoogleCalendarService(env.auth, env.storage), env.storage, env.linking);
+    expect(await sync.sync(false, false, async () => ({
+      response, studentFingerprint: 'a'.repeat(64), verifyStudent: async () => true,
+    }))).toMatchObject({ ok: true, result: { noFutureClasses: true, calendarId: null } });
+    expect(await env.linking.get()).toBeNull();
+    expect(env.fetchMock.mock.calls.some(([url]) => String(url).includes('/calendar/v3/'))).toBe(false);
+  });
+
+  it('does not record an empty schedule as successful when the session changes', async () => {
+    vi.setSystemTime(new Date(now));
+    const env = setup();
+    await env.auth.connect();
+    const destination = { googleSub: 'student-a', studentFingerprint: 'a'.repeat(64) };
+    await env.linking.authorize(destination);
+    const response = { success: true as const, classes: [], fetchedAt: now, skippedCount: 0 };
+    await env.storage.saveSuccess(response, undefined, 'student-a');
+    const sync = new GoogleCalendarSyncService(env.auth, new GoogleCalendarService(env.auth, env.storage), env.storage, env.linking);
+    expect(await sync.sync(false, false, async () => ({
+      response, studentFingerprint: destination.studentFingerprint, verifyStudent: async () => false,
+    }))).toMatchObject({ ok: false, code: 'CONTEXT_CHANGED' });
+    expect(await env.linking.get()).toBeNull();
+    expect(await env.storage.getCalendarAccount('student-a')).toBeNull();
+  });
+
   describe('restoring cancelled events', () => {
     async function prepare() {
       vi.setSystemTime(new Date(now));
@@ -239,7 +269,7 @@ describe('Google Calendar sync', () => {
       const response = { ...env.response, classes: [] };
       await env.storage.saveSuccess(response, undefined, 'student-a');
       expect(await env.sync.sync(false, false, async () => ({ ...await env.refresh(), response })))
-        .toMatchObject({ ok: false, code: 'NO_CLASSES' });
+        .toMatchObject({ ok: true, result: { noFutureClasses: true } });
       expect(env.patches()).toHaveLength(0);
       expect(env.fetchMock.mock.calls.some(([url, init]) => String(url).includes('/events') && init?.method === 'POST')).toBe(false);
     });
@@ -513,6 +543,30 @@ describe('Google Calendar sync', () => {
       expect(env.area.data.syncQueue).toEqual([]);
     });
 
+    it.each([
+      ['empty', []],
+      ['past', [{ ...item, startTime: '2026-12-06T18:00:00-05:00', endTime: '2026-12-06T19:30:00-05:00' }]],
+    ])('treats a %s schedule as a successful no-op and clears the previous queue failure', async (_label, classes) => {
+      const env = await prepare();
+      const errorLog = vi.spyOn(console, 'error');
+      await env.report({ ...response, classes: [], skippedCount: 1 });
+      expect(env.area.data.syncQueue).toMatchObject([{ state: 'failed', errorCode: 'INCOMPLETE_CLASSES' }]);
+      errorLog.mockClear();
+      await env.report({ ...response, classes });
+      expect(env.area.data.syncQueue).toEqual([]);
+      expect(env.area.data['autoSyncResult:student-a']).toMatchObject({ result: { ok: true, result: { noFutureClasses: true } } });
+      expect(await env.sync.status()).toMatchObject({ error: null, lastSuccessfulResult: { noFutureClasses: true } });
+      expect(env.writes()).toHaveLength(0);
+      expect(errorLog).not.toHaveBeenCalled();
+    });
+
+    it('does not treat invalid future classes as an empty schedule', async () => {
+      const env = await prepare();
+      await env.report({ ...response, classes: [{ ...item, campus: null }] });
+      expect(env.area.data.syncQueue).toMatchObject([{ state: 'failed', errorCode: 'NO_FUTURE_CLASSES' }]);
+      expect(env.writes()).toHaveLength(0);
+    });
+
     it('requires explicit destination confirmation through the queued manual flow', async () => {
       const env = await prepare(true);
       await env.linking.unlink();
@@ -754,12 +808,12 @@ describe('Google Calendar sync', () => {
       expect(await env.linking.get()).toBeNull();
     });
 
-    it('rejects stale and empty classes without modifying Calendar', async () => {
+    it('rejects stale classes and accepts empty classes without modifying Calendar', async () => {
       const env = await prepare();
       await env.report({ ...response, fetchedAt: '2026-12-07T11:00:00Z' });
       expect(env.area.data['autoSyncResult:student-a']).toMatchObject({ result: { code: 'STALE_CLASSES' } });
       await env.report({ ...response, classes: [] });
-      expect(env.area.data['autoSyncResult:student-a']).toMatchObject({ result: { code: 'NO_CLASSES' } });
+      expect(env.area.data['autoSyncResult:student-a']).toMatchObject({ result: { ok: true, result: { noFutureClasses: true } } });
       expect(env.writes()).toHaveLength(0);
     });
 
@@ -1605,11 +1659,12 @@ describe('Google Calendar sync', () => {
       storage, googleAuth: auth, calendarSync: build(), linking,
       tabs: {
         query: async () => [{ id: 1, url: 'https://schoolpack.smart.edu.co/idiomas/home' }],
-        sendMessage: async () => ({ response: { success: true, classes: [], fetchedAt: now, skippedCount: 0 }, studentDocument: 'FAKE67890' }),
+        sendMessage: async (_id, message) => message.type === 'GET_STUDENT_IDENTITY' ? { studentDocument: 'FAKE67890' } :
+          { response: { success: true, classes: [], fetchedAt: now, skippedCount: 0 }, studentDocument: 'FAKE67890' },
       }, extensionId: 'ext', extensionBaseUrl: 'chrome-extension://ext/',
     });
     expect(await handler({ type: 'SYNC_GOOGLE_CALENDAR', confirmCreation: true, confirmDestination: false },
-      { id: 'ext', url: 'chrome-extension://ext/index.html' })).toMatchObject({ ok: false, code: 'NO_CLASSES' });
+      { id: 'ext', url: 'chrome-extension://ext/index.html' })).toMatchObject({ ok: true, result: { noFutureClasses: true } });
     expect(await linking.get()).toBeNull();
     expect(await storage.hasClassOwner()).toBe(false);
   });

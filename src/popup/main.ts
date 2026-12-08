@@ -259,7 +259,8 @@ function renderCalendar(status: CalendarStatus): void {
     status.error ?? (status.syncing
     ? 'Sincronizando…'
     : last && describeSynchronization(authState, status, queueState, cache).state === 'ok'
-      ? `Calendario actualizado. Clases sincronizadas: ${last.created + last.alreadyExists + last.restored}.`
+      ? last.noFutureClasses ? 'No hay clases futuras para sincronizar.' :
+        `Calendario actualizado. Clases sincronizadas: ${last.created + last.alreadyExists + last.restored}.`
       : last ? 'Estado pendiente de verificación.' : 'Todavía no se ha sincronizado el calendario.');
   ui.calendarSyncStatus.dataset.state = status.error ? 'error' : status.syncing ? 'warning' :
     recent && recent.failed > 0 ? 'warning' : last ? 'ok' : 'warning';
@@ -324,7 +325,8 @@ async function syncCalendar(confirmCreation = false, confirmDestination = false,
           result.nextClass === 'restored' ? 'La próxima clase fue restaurada.' :
             result.nextClass === 'failed' ? 'No se pudo sincronizar la próxima clase.' : '';
       const summary = hasErrors ? (succeeded ? 'Sincronización parcial.' : 'No se pudo sincronizar ninguna clase.') :
-        result.retryableError ? 'Sincronización pendiente de reintento.' : 'Resultado de sincronización recibido.';
+        result.retryableError ? 'Sincronización pendiente de reintento.' :
+          result.noFutureClasses ? 'No hay clases futuras para sincronizar.' : 'Resultado de sincronización recibido.';
       ui.calendarSyncStatus.textContent = `${summary} ${result.created} creadas, ${result.alreadyExists} existentes, ${result.restored} restauradas, ${result.failed} fallidas, ${result.skipped} omitidas. ${next} ${result.errors[0] ?? ''}`;
       const status = await requestCalendarStatus(chrome.runtime);
       calendarState = status;

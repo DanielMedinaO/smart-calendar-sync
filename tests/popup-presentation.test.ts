@@ -25,6 +25,13 @@ describe('sync presentation', () => {
     expect(describe(undefined, calendar, auth, { ...cache, data: { ...cache.data!, fetchedAt: '2026-12-07T13:00:00Z' } })).toBe('Sincronización pendiente');
     expect(describeSynchronization(auth, calendar, undefined, cache).title).toBe('Estado de sincronización no disponible');
   });
+  it('presents a current empty schedule without hiding real failures or stale results', () => {
+    const empty = { ...result, created: 0, calendarId: null, nextClass: null, noFutureClasses: true } as const;
+    const status = { ...calendar, lastResult: empty, lastSuccessfulResult: empty };
+    expect(describe(queue, status)).toBe('Sin clases futuras');
+    expect(describe({ ...queue, counts: { ...queue.counts, failed: 1 } }, status)).toBe('Error permanente');
+    expect(describe(queue, status, auth, { ...cache, data: { ...cache.data!, fetchedAt: '2026-12-07T13:00:00Z' } })).toBe('Sincronización pendiente');
+  });
   it.each([
     ['pending', 'Sincronización pendiente'], ['processing', 'Sincronizando'],
     ['retry', 'Reintento programado'], ['failed', 'Error permanente'],

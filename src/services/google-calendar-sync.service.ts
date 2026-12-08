@@ -158,7 +158,7 @@ export class GoogleCalendarSyncService {
     if (needsAuthorization) await this.#linking.unlink();
     data = await this.#storage.getData();
     progress?.('Validando clases...');
-    if (!data || !data.classes.length) {
+    if (!data) {
       if (needsAuthorization) await this.#storage.clearClassOwner();
       throw new GoogleCalendarError('NO_CLASSES', 'No hay clases disponibles en la sesión actual de SchoolPack.');
     }
@@ -171,6 +171,34 @@ export class GoogleCalendarSyncService {
     if (data.fetchedAt !== fetched.response.fetchedAt || !await this.#storage.classesBelongTo(sub, data.fetchedAt)) {
       if (needsAuthorization) await this.#storage.clearClassOwner();
       throw new GoogleCalendarError('REFRESH_FOR_ACCOUNT', 'No se pudo asociar la consulta con la cuenta de Google. Comprueba la conexión y vuelve a sincronizar.');
+    }
+    const starts = data.classes.map((item) => parseSmartDateTime(item.startTime));
+    if (starts.every((start) => start && start.epochMs < now)) {
+      if (fetched.response.skippedCount > 0) {
+        throw new GoogleCalendarError('INCOMPLETE_CLASSES', 'La consulta de SchoolPack contiene clases inválidas.');
+      }
+      const context = needsAuthorization ? null : await this.#linking.context(destination, false);
+      if (!await fetched.verifyStudent() || (await this.#auth.getIdentityContext()).sub !== sub ||
+          (!needsAuthorization && (!context || await this.#linking.context(destination, false) !== context))) {
+        await this.#linking.unlink();
+        await this.#storage.clearClassOwner();
+        throw new GoogleCalendarError('CONTEXT_CHANGED', 'La sesión cambió. Vuelve a iniciar la sincronización.');
+      }
+      const current = await this.#storage.getData();
+      const currentAge = Date.now() - fetchedAtMs;
+      if (!current || canonicalStorageValue(current) !== canonicalStorageValue(data) ||
+          !await this.#storage.classesBelongTo(sub, data.fetchedAt) || currentAge < 0 || currentAge > MAX_AGE_MS) {
+        throw new GoogleCalendarError('CONTEXT_CHANGED', 'Las clases cambiaron durante la sincronización. Vuelve a intentarlo.');
+      }
+      const account = await this.#storage.getCalendarAccount(sub) ?? blank();
+      const result: SyncResult = { created: 0, alreadyExists: 0, restored: 0, failed: 0, skipped: 0,
+        syncedAt: new Date().toISOString(), calendarId: account.calendar?.id ?? null,
+        nextClass: null, errors: [], noFutureClasses: true };
+      if (needsAuthorization) await this.#storage.clearClassOwner();
+      else await this.#storage.saveCalendarAccount(sub, { ...account, lastResult: result, lastSuccessfulResult: result });
+      this.#pendingDestination = undefined;
+      progress?.('No hay clases futuras para sincronizar.');
+      return { ok: true, result };
     }
     if (needsAuthorization) {
       await this.#storage.clearClassOwner();
