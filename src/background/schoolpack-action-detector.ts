@@ -1,5 +1,6 @@
 import { SMART_ORIGIN } from '../services/smart-constants';
 import { isSmartTabUrl } from '../services/smart-tabs.service';
+import { cancellationTarget, type CancellationTarget } from './schoolpack-cancellation';
 
 type Action = 'POSSIBLE_BOOKING' | 'CANCELLATION' | 'REFRESH';
 type Classification = Action | 'UNKNOWN';
@@ -10,6 +11,7 @@ export interface ObservedSchoolPackAction {
   frameId: number;
   documentId?: string;
   timeStamp: number;
+  cancellationTarget?: CancellationTarget;
 }
 
 const ENDPOINT = `${SMART_ORIGIN}/idiomas/wv0613.aspx`;
@@ -81,7 +83,7 @@ function boundedFormData(formData: NonNullable<chrome.webRequest.OnBeforeRequest
   return true;
 }
 
-export function extractSchoolPackEvent(body: chrome.webRequest.OnBeforeRequestDetails['requestBody']): string | undefined {
+function extractGxState(body: chrome.webRequest.OnBeforeRequestDetails['requestBody']): Record<string, unknown> | undefined {
   if (!body || body.error) return undefined;
   if (body.formData && !boundedFormData(body.formData)) return undefined;
   const values = body.formData?.GXState;
@@ -93,10 +95,15 @@ export function extractSchoolPackEvent(body: chrome.webRequest.OnBeforeRequestDe
     const parsed: unknown = JSON.parse(gxState);
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed) ||
         !('_EventName' in parsed) || typeof parsed._EventName !== 'string') return undefined;
-    return parsed._EventName;
+    return parsed;
   } catch {
     return undefined;
   }
+}
+
+export function extractSchoolPackEvent(body: chrome.webRequest.OnBeforeRequestDetails['requestBody']): string | undefined {
+  const event = extractGxState(body)?._EventName;
+  return typeof event === 'string' ? event : undefined;
 }
 
 function isEndpoint(url: string): boolean {
@@ -115,6 +122,7 @@ interface Pending {
   documentId?: string;
   action: Action;
   timeStamp: number;
+  cancellationTarget?: CancellationTarget;
   valid: boolean | undefined;
   end?: End;
   timer: ReturnType<typeof setTimeout>;
@@ -154,12 +162,14 @@ export class SchoolPackActionDetector {
 
   private before(details: chrome.webRequest.OnBeforeRequestDetails): void {
     if (details.method !== 'POST' || !Number.isInteger(details.tabId) || details.tabId < 0 || !isEndpoint(details.url)) return;
-    const event = extractSchoolPackEvent(details.requestBody);
-    if (!event) return;
+    const state = extractGxState(details.requestBody);
+    const event = state?._EventName;
+    if (typeof event !== 'string' || !event) return;
     const action = classifySchoolPackEvent(event);
     if (action === 'UNKNOWN') return;
 
     const { requestId, tabId, frameId, documentId, timeStamp } = details;
+    const target = action === 'CANCELLATION' && state ? cancellationTarget(state) : null;
     this.remove(requestId);
     if (this.pending.size >= MAX_PENDING) {
       const oldest = this.pending.keys().next().value;
@@ -171,6 +181,7 @@ export class SchoolPackActionDetector {
       ...(documentId ? { documentId } : {}),
       action,
       timeStamp,
+      ...(target ? { cancellationTarget: target } : {}),
       valid: undefined,
       timer: this.expiryTimer(requestId),
     };
@@ -219,7 +230,8 @@ export class SchoolPackActionDetector {
       const duration = Math.max(0, entry.end.timeStamp - entry.timeStamp);
       console.info('[SchoolPackActionDetector] Request completed', { statusCode: entry.end.statusCode, durationMs: duration });
       this.onCompleted?.({ action: entry.action, tabId: entry.tabId, frameId: entry.frameId,
-        ...(entry.documentId ? { documentId: entry.documentId } : {}), timeStamp: entry.end.timeStamp });
+        ...(entry.documentId ? { documentId: entry.documentId } : {}), timeStamp: entry.end.timeStamp,
+        ...(entry.cancellationTarget ? { cancellationTarget: entry.cancellationTarget } : {}) });
     } else {
       console.info('[SchoolPackActionDetector] Request failed');
     }

@@ -168,6 +168,22 @@ describe('SchoolPackActionDetector', () => {
     expect(observed).toHaveBeenCalledWith({ action: 'POSSIBLE_BOOKING', tabId: 7, frameId: 0, timeStamp: 1123 });
   });
 
+  it('extracts the selected cancellation row without logging its fields', async () => {
+    const observed = vi.fn();
+    const api = setup(undefined, observed);
+    const state = { _EventName: "E'ELIMINAR'.", vTPECODASI: '78', AV13TPecodAsi: '78',
+      GRID1_ROW: '0003', TPECODASI_0003: '78', TPECODMOD_0003: 'INGA1',
+      TPEORDASI_0003: '78,00', TPEFECCLA_0003: '20/12/26 07:00' };
+    api.before(beforeDetails({ requestBody: { formData: { GXState: [JSON.stringify(state)] } } }));
+    api.completed(completedDetails());
+    await Promise.resolve();
+    expect(observed).toHaveBeenCalledWith(expect.objectContaining({
+      action: 'CANCELLATION',
+      cancellationTarget: { level: 'inga1', classNumber: '78', startMs: Date.parse('2026-12-20T12:00:00Z') },
+    }));
+    expect(JSON.stringify(vi.mocked(console.info).mock.calls)).not.toContain('INGA1');
+  });
+
   it('expires and bounds pending correlations, including after worker restart', async () => {
     const api = setup();
     api.before(beforeDetails({ requestId: 'expired' }));

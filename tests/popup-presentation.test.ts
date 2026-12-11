@@ -20,8 +20,10 @@ const queue: QueueDiagnostics = { ...emptySummary, current: emptySummary, alarms
 
 describe('sync presentation', () => {
   const describe = (q = queue, c = calendar, a = auth, data = cache) => describeSynchronization(a, c, q, data).title;
-  it('only claims success when all evidence is current and the queue is empty', () => {
-    expect(describe()).toBe('Todo sincronizado');
+  it('does not claim full synchronization when cancellations cannot be verified', () => {
+    expect(describeSynchronization(auth, calendar, queue, cache)).toEqual({
+      title: 'Cancelaciones no verificadas', state: 'warning',
+    });
     expect(describe(undefined, { ...calendar, error: 'error' })).toBe('Error de sincronización');
     expect(describe(undefined, calendar, auth, { ...cache, data: { ...cache.data!, fetchedAt: '2026-12-07T13:00:00Z' } })).toBe('Sincronización pendiente');
     expect(describeSynchronization(auth, calendar, undefined, cache).title).toBe('Estado de sincronización no disponible');
@@ -29,7 +31,8 @@ describe('sync presentation', () => {
   it('presents a current empty schedule without hiding real failures or stale results', () => {
     const empty = { ...result, created: 0, calendarId: null, nextClass: null, noFutureClasses: true } as const;
     const status = { ...calendar, lastResult: empty, lastSuccessfulResult: empty };
-    expect(describe(queue, status)).toBe('Sin clases futuras');
+    expect(describe(queue, status)).toBe('Cancelaciones no verificadas');
+    expect(describe(queue, { ...status, calendar: null })).toBe('Sin clases futuras');
     expect(describe({ ...queue, current: { ...queue.current, counts: { ...queue.current.counts, failed: 1 } } }, status)).toBe('Error permanente');
     expect(describe(queue, status, auth, { ...cache, data: { ...cache.data!, fetchedAt: '2026-12-07T13:00:00Z' } })).toBe('Sincronización pendiente');
   });

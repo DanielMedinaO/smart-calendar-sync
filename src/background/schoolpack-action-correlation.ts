@@ -1,5 +1,6 @@
 import type { SchoolPackAction, SchoolPackActionContext, SchoolPackActionIntentMessage } from '../models/messages';
 import type { ObservedSchoolPackAction } from './schoolpack-action-detector';
+import type { CancellationTarget } from './schoolpack-cancellation';
 
 const WINDOW_MS = 30_000;
 const MAX_SIGNALS = 128;
@@ -12,6 +13,7 @@ interface Signal {
   documentToken: string;
   frameId: number;
   documentId?: string;
+  cancellationTarget?: CancellationTarget;
 }
 interface UnverifiedRequest {
   id: string;
@@ -29,12 +31,12 @@ export class SchoolPackActionCorrelation {
   private readonly unverifiedRequests: UnverifiedRequest[] = [];
   private readonly contextForTab: (tabId: number) => Promise<SchoolPackActionContext | null>;
   private readonly now: () => number;
-  private readonly onMatch: (tabId: number, context: SchoolPackActionContext) => Promise<void>;
+  private readonly onMatch: (tabId: number, context: SchoolPackActionContext, target?: CancellationTarget) => Promise<void>;
   private readonly onUnmatched: (tabId: number, context: SchoolPackActionContext) => Promise<void>;
   private readonly onUnverified: (tabId: number, action: SchoolPackAction, anchor?: SchoolPackActionContext, id?: string) => Promise<void>;
 
   constructor(contextForTab: (tabId: number) => Promise<SchoolPackActionContext | null>, now: () => number = Date.now,
-    onMatch: (tabId: number, context: SchoolPackActionContext) => Promise<void> = async () => {},
+    onMatch: (tabId: number, context: SchoolPackActionContext, target?: CancellationTarget) => Promise<void> = async () => {},
     onUnmatched: (tabId: number, context: SchoolPackActionContext) => Promise<void> = async () => {},
     onUnverified: (tabId: number, action: SchoolPackAction, anchor?: SchoolPackActionContext, id?: string) => Promise<void> = async () => {}) {
     this.contextForTab = contextForTab;
@@ -52,12 +54,13 @@ export class SchoolPackActionCorrelation {
   async completed(event: ObservedSchoolPackAction): Promise<void> {
     if (event.action === 'REFRESH') return;
     await this.add(this.requests, this.intents, event.tabId,
-      event.action === 'POSSIBLE_BOOKING' ? 'BOOKING' : 'CANCELLATION', event.timeStamp, event.frameId, event.documentId);
+      event.action === 'POSSIBLE_BOOKING' ? 'BOOKING' : 'CANCELLATION', event.timeStamp, event.frameId, event.documentId,
+      undefined, event.cancellationTarget);
   }
 
   private async add(
     own: Signal[], opposite: Signal[], tabId: number, action: SchoolPackAction, timeStamp: number,
-    frameId: number, documentId?: string, anchor?: SchoolPackActionContext,
+    frameId: number, documentId?: string, anchor?: SchoolPackActionContext, target?: CancellationTarget,
   ): Promise<void> {
     if (Math.abs(this.now() - timeStamp) > WINDOW_MS) return;
     let context = await this.contextForTab(tabId);
@@ -110,7 +113,7 @@ export class SchoolPackActionCorrelation {
       }
     }
     const signal: Signal = { tabId, action, timeStamp, frameId, ...(documentId ? { documentId } : {}),
-      fingerprint: context.fingerprint, documentToken: context.documentToken };
+      fingerprint: context.fingerprint, documentToken: context.documentToken, ...(target ? { cancellationTarget: target } : {}) };
     const match = opposite.findIndex((other) => {
       if (other.tabId !== tabId || other.action !== action || other.fingerprint !== context.fingerprint ||
           other.documentToken !== context.documentToken) return false;
@@ -119,9 +122,10 @@ export class SchoolPackActionCorrelation {
       return request.timeStamp >= intent.timeStamp && request.timeStamp - intent.timeStamp <= WINDOW_MS;
     });
     if (match >= 0) {
+      const request = own === this.requests ? signal : opposite[match]!;
       opposite.splice(match, 1);
       console.info(`[SchoolPackActionDetector] SCHOOLPACK_ACTION_DETECTED action=${action}`);
-      await this.onMatch(tabId, context);
+      await this.onMatch(tabId, context, request.cancellationTarget);
       return;
     }
     own.push(signal);

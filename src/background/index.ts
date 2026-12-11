@@ -15,6 +15,7 @@ import { isSchoolPackActionContext, isSchoolPackActionIntentMessage, isSmartClas
 import { isSmartTabUrl } from '../services/smart-tabs.service';
 import { ScheduleRefreshCoordinator, SCHEDULE_REFRESH_ALARM } from './schedule-refresh-coordinator';
 import { STORAGE_KEY_SYNC_QUEUE } from '../models/storage.model';
+import { matchCancellationTarget } from './schoolpack-cancellation';
 
 chrome.runtime.onInstalled.addListener(() => {
   logger.info('Service worker installed.');
@@ -151,8 +152,24 @@ const coordinator = new ScheduleRefreshCoordinator(chrome.storage.local as Stora
     actionFetchActive = false;
   }
 });
-const correlation = new SchoolPackActionCorrelation(actionContext, Date.now, (tabId, context) =>
-  coordinator.invalidate(tabId, context), (tabId, context) => coordinator.ambiguous(tabId, context),
+const correlation = new SchoolPackActionCorrelation(actionContext, Date.now, async (tabId, context, target) => {
+  if (target) {
+    try {
+      const [destination, data] = await Promise.all([linking.get(), storage.getData()]);
+      if (destination?.studentFingerprint === context.fingerprint && data &&
+          await storage.classesBelongTo(destination.googleSub, data.fetchedAt) &&
+          await matchCancellationTarget(target, data.classes)) {
+        logger.info('CANCELLATION_CANDIDATE codigo=UNIQUE_MATCH');
+      } else {
+        logger.warn('CANCELLATION_CANDIDATE codigo=UNVERIFIED');
+      }
+    } catch {
+      logger.warn('CANCELLATION_CANDIDATE codigo=VALIDATION_FAILED');
+    }
+    logger.warn('CANCELLATION_BLOCKED codigo=RESULT_UNVERIFIED');
+  }
+  await coordinator.invalidate(tabId, context);
+}, (tabId, context) => coordinator.ambiguous(tabId, context),
   async (tabId, action, anchor, id) => {
     if (anchor) {
       await coordinator.invalidate(tabId, anchor, true);

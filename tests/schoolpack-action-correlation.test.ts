@@ -32,6 +32,16 @@ describe('SchoolPack action correlation', () => {
     expect(log).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])('passes the cancellation target through correlation (request first: %s)', async (requestFirst) => {
+    const matched = vi.fn(async () => {});
+    const correlation = new SchoolPackActionCorrelation(async () => context('student'), () => 1200, matched);
+    const target = { level: 'inga1', classNumber: '78', startMs: 42 };
+    const complete = () => correlation.completed({ ...request('CANCELLATION'), cancellationTarget: target });
+    const click = () => correlation.intent(1, intent('CANCELLATION'), 2, 'iframe-document', context('student'));
+    if (requestFirst) { await complete(); await click(); } else { await click(); await complete(); }
+    expect(matched).toHaveBeenCalledWith(1, context('student'), target);
+  });
+
   it('does not combine different tabs, students, or expired signals', async () => {
     const log = vi.spyOn(console, 'info').mockImplementation(() => {});
     let fingerprint: string | null = 'student-a';

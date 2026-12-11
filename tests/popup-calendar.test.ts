@@ -74,7 +74,7 @@ describe('manual Calendar synchronization in the popup', () => {
     await import('../src/popup/main');
     await vi.waitFor(() => expect(document.getElementById('calendar-name')?.textContent).toBe('SMART – English Classes'));
     expect(document.getElementById('last-sync')?.textContent).toContain('Última sincronización exitosa:');
-    expect(document.getElementById('calendar-sync-status')?.dataset.state).toBe('ok');
+    expect(document.getElementById('calendar-sync-status')?.dataset.state).toBe('warning');
     expect(document.getElementById('sync-calendar')?.textContent).toBe('Sincronizar ahora');
     (document.getElementById('sync-calendar') as HTMLButtonElement).click();
     await vi.waitFor(() => expect(document.getElementById('sync-confirmation')?.hidden).toBe(false));
@@ -83,6 +83,8 @@ describe('manual Calendar synchronization in the popup', () => {
     await vi.waitFor(() => expect(document.getElementById('sync-confirmation-text')?.textContent).toContain('calendario secundario'));
     (document.getElementById('confirm-sync') as HTMLButtonElement).click();
     await vi.waitFor(() => expect(document.getElementById('calendar-sync-status')?.textContent).toContain('La próxima clase fue creada.'));
+    expect(document.getElementById('calendar-sync-status')?.textContent).toContain('Las clases canceladas no se eliminan automáticamente');
+    expect(document.getElementById('calendar-sync-status')?.dataset.state).toBe('warning');
     expect(nativeConfirm).not.toHaveBeenCalled();
     expect(send.mock.calls.filter(([message]) => message.type === 'SYNC_GOOGLE_CALENDAR')).toHaveLength(3);
   });

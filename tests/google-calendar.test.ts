@@ -111,6 +111,45 @@ describe('CalendarEventMapper', () => {
   });
 });
 
+describe('managed event deletion transport', () => {
+  it('sends an ETag-conditional DELETE and accepts only HTTP 204', async () => {
+    const env = setup();
+    await env.auth.connect();
+    const event = await mapCalendarEvent(item);
+    const context = 'a'.repeat(64);
+    const existing = { id: event.id, status: 'confirmed', etag: '"v1"', recurringException: false,
+      extendedProperties: { private: { ...event.extendedProperties.private, syncContext: context } } };
+    const original = env.fetchMock.getMockImplementation()!;
+    env.fetchMock.mockImplementation(async (url, init) => init?.method === 'DELETE'
+      ? new Response(null, { status: 204 }) : original(url, init));
+    const calendar = new GoogleCalendarService(env.auth, env.storage);
+    await calendar.deleteManagedEvent('student-a', 'calendar@group.calendar.google.com', existing, context);
+    const call = env.fetchMock.mock.calls.find(([, init]) => init?.method === 'DELETE');
+    expect(call?.[0]).toContain(`/events/${event.id}`);
+    expect(call?.[1]?.headers).toMatchObject({ 'If-Match': '"v1"' });
+  });
+
+  it('rejects unverifiable provenance and propagates an ETag conflict', async () => {
+    const env = setup();
+    await env.auth.connect();
+    const event = await mapCalendarEvent(item);
+    const context = 'a'.repeat(64);
+    const existing = { id: event.id, status: 'confirmed', etag: '"v1"', recurringException: false,
+      extendedProperties: { private: { ...event.extendedProperties.private, syncContext: context } } };
+    const calendar = new GoogleCalendarService(env.auth, env.storage);
+    await expect(calendar.deleteManagedEvent('student-a', 'calendar', { ...existing, etag: undefined }, context))
+      .rejects.toMatchObject({ code: 'EVENT_CONFLICT' });
+    await expect(calendar.deleteManagedEvent('student-a', 'calendar', { ...existing, recurringException: true }, context))
+      .rejects.toMatchObject({ code: 'EVENT_CONFLICT' });
+    expect(env.fetchMock.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
+    const original = env.fetchMock.getMockImplementation()!;
+    env.fetchMock.mockImplementation(async (url, init) => init?.method === 'DELETE'
+      ? json({}, 412) : original(url, init));
+    await expect(calendar.deleteManagedEvent('student-a', 'calendar', existing, context))
+      .rejects.toMatchObject({ status: 412 });
+  });
+});
+
 describe('Google Calendar sync', () => {
   it.each(['NO_CLASSES', 'NO_FUTURE_CLASSES'])('does not present a legacy %s automatic result as an error', async (code) => {
     const env = setup();

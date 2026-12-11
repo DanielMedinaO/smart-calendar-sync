@@ -32,6 +32,7 @@ export function describeSynchronization(auth: GoogleAuthState | undefined, calen
       Date.parse(calendar.lastSuccessfulResult.syncedAt) < Date.parse(cache.data.fetchedAt)) {
     return { title: 'Sincronización pendiente', state: 'warning' };
   }
+  if (calendar.calendar) return { title: 'Cancelaciones no verificadas', state: 'warning' };
   if (calendar.lastResult?.noFutureClasses) return { title: 'Sin clases futuras', state: 'ok' };
-  return { title: 'Todo sincronizado', state: 'ok' };
+  return { title: 'Sincronización pendiente', state: 'warning' };
 }

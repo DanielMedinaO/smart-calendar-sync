@@ -191,6 +191,7 @@ export class GoogleCalendarSyncService {
         throw new GoogleCalendarError('CONTEXT_CHANGED', 'Las clases cambiaron durante la sincronización. Vuelve a intentarlo.');
       }
       const account = await this.#storage.getCalendarAccount(sub) ?? blank();
+      if (account.calendar) logger.warn('RECONCILIATION_BLOCKED codigo=SNAPSHOT_COMPLETENESS_UNVERIFIED');
       const result: SyncResult = { created: 0, alreadyExists: 0, restored: 0, failed: 0, skipped: 0,
         syncedAt: new Date().toISOString(), calendarId: account.calendar?.id ?? null,
         nextClass: null, errors: [], noFutureClasses: true };
@@ -256,6 +257,7 @@ export class GoogleCalendarSyncService {
     await verifyDestination();
     progress?.('Preparando calendario...');
     const calendar = await this.#calendar.ensureCalendarExists(sub, confirmCreation);
+    logger.warn('RECONCILIATION_BLOCKED codigo=SNAPSHOT_COMPLETENESS_UNVERIFIED');
     const result: SyncResult = { created: 0, alreadyExists: 0, restored: 0, failed: 0, skipped,
       syncedAt: new Date().toISOString(), calendarId: calendar.id, nextClass: nextInvalid ? 'failed' : null, errors: [] };
     let account = await this.#storage.getCalendarAccount(sub) ?? blank();

@@ -8,7 +8,7 @@ const CALENDAR = { summary: 'SMART – English Classes', description: 'Clases de
 const emptyAccount = (): CalendarAccountState => ({ calendar: null, creationPending: false, lastResult: null, lastSuccessfulResult: null });
 const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
 
-type CalendarOperation = 'CREATE_CALENDAR' | 'GET_CALENDAR' | 'VERIFY_ACCESS' | 'CREATE_EVENT' | 'GET_EVENT' | 'PATCH_EVENT' | 'LIST_EVENTS';
+type CalendarOperation = 'CREATE_CALENDAR' | 'GET_CALENDAR' | 'VERIFY_ACCESS' | 'CREATE_EVENT' | 'GET_EVENT' | 'PATCH_EVENT' | 'LIST_EVENTS' | 'DELETE_EVENT';
 type AccessDiagnostic = { calendarToken?: string };
 
 function retryAfterMs(value: string | null, now: number): number | undefined {
@@ -64,7 +64,7 @@ export class GoogleCalendarService {
     this.#storage = storage;
   }
 
-  async #request(operation: CalendarOperation, sub: string, path: string, method: 'GET' | 'POST' | 'PATCH', body?: unknown, safe = false, diagnostic?: AccessDiagnostic, etag?: string): Promise<unknown> {
+  async #request(operation: CalendarOperation, sub: string, path: string, method: 'GET' | 'POST' | 'PATCH' | 'DELETE', body?: unknown, safe = false, diagnostic?: AccessDiagnostic, etag?: string): Promise<unknown> {
     let refreshed = false;
     let rejectedToken: string | undefined;
     try {
@@ -109,6 +109,10 @@ export class GoogleCalendarService {
           throw new GoogleAuthError('ERROR', 'Google Calendar rechazó la autorización después del reintento. Vuelve a intentarlo.', 'CALENDAR_HTTP_401');
         }
         if (response.ok) {
+          if (operation === 'DELETE_EVENT') {
+            if (response.status !== 204) throw new GoogleCalendarError('INVALID_RESPONSE', 'Google Calendar no confirmó la eliminación.');
+            return undefined;
+          }
           try {
             const value: unknown = await response.json();
             if (operation === 'GET_CALENDAR' && diagnostic) diagnostic.calendarToken = context.token;
@@ -250,6 +254,19 @@ export class GoogleCalendarService {
     return this.#event(await this.#request('GET_EVENT', sub, `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}`, 'GET', undefined, true));
   }
 
+  async deleteManagedEvent(sub: string, calendarId: string, existing: CalendarEventResource, syncContext: string): Promise<void> {
+    this.#assertSecondary(calendarId);
+    const properties = existing.extendedProperties?.private;
+    if (!/^[a-f0-9]{64}$/.test(existing.id) || !existing.etag || existing.status !== 'confirmed' ||
+        existing.recurringException || !/^[a-f0-9]{64}$/.test(syncContext) ||
+        properties?.managedBy !== 'smart-calendar-sync' || properties.source !== 'schoolpack' ||
+        properties.schemaVersion !== '1' || properties.fingerprint !== existing.id || properties.syncContext !== syncContext) {
+      throw new GoogleCalendarError('EVENT_CONFLICT', 'No se pudo verificar la procedencia del evento.');
+    }
+    await this.#request('DELETE_EVENT', sub, `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(existing.id)}`,
+      'DELETE', undefined, false, undefined, existing.etag);
+  }
+
   async restoreEvent(sub: string, calendarId: string, event: CalendarEventInput, existing: CalendarEventResource): Promise<CalendarEventResource> {
     this.#assertSecondary(calendarId);
     const { id, ...fields } = event;
@@ -284,7 +301,7 @@ export class GoogleCalendarService {
     if (!record(data) || typeof data.id !== 'string') throw new GoogleCalendarError('INVALID_RESPONSE', 'Google Calendar devolvió un evento inválido.');
     const status = typeof data.status === 'string' ? { status: data.status } : {};
     const metadata = { id: data.id, ...status, ...(typeof data.etag === 'string' && data.etag ? { etag: data.etag } : {}),
-      recurringException: 'recurringEventId' in data || 'originalStartTime' in data };
+      recurringException: 'recurringEventId' in data || 'originalStartTime' in data || 'recurrence' in data };
     if (!record(data.extendedProperties) || !record(data.extendedProperties.private)) return metadata;
     const properties: Record<string, string> = {};
     for (const [key, value] of Object.entries(data.extendedProperties.private)) if (typeof value === 'string') properties[key] = value;
