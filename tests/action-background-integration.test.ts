@@ -28,7 +28,7 @@ afterEach(() => {
 });
 
 describe('background action integration', () => {
-  it.each(['normal', 'context unavailable', 'no click signal'])('cancels through the interceptor and queue: %s', async (scenario) => {
+  it.each(['normal', 'context unavailable', 'no click signal', 'page not ready'])('cancels through the interceptor and queue: %s', async (scenario) => {
     vi.setSystemTime(new Date('2026-12-07T12:00:00Z'));
     const area = createFakeArea();
     const linking = new AccountLinkingService(area);
@@ -36,7 +36,7 @@ describe('background action integration', () => {
     const destination = { googleSub: 'student-a', studentFingerprint: fingerprint };
     await linking.authorize(destination);
     const linkContext = (await linking.context(destination, true))!;
-    const oldClass = { ...classItem, level: 'INGA1', classNumber: '78',
+    const oldClass = { ...classItem, level: 'INGA1', classNumber: '12',
       startTime: '2026-12-20T07:00:00-05:00', endTime: '2026-12-20T08:30:00-05:00' };
     const stored = { success: true as const, classes: [oldClass], fetchedAt: new Date().toISOString(), skippedCount: 0 };
     const storage = new StorageService(area);
@@ -94,6 +94,7 @@ describe('background action integration', () => {
       }, sender, resolve));
     }
     contextAvailable = scenario !== 'context unavailable';
+    context.ready = scenario !== 'page not ready';
     const common = { requestId: 'cancel-1', tabId: 1, frameId: 3, parentFrameId: 0, method: 'POST',
       url: endpoint, timeStamp: Date.now(), type: 'xmlhttprequest' as const };
     const gxState = { _EventName: "E'ELIMINAR'.", vTPECODASI: '78', AV13TPecodAsi: '78',
@@ -107,6 +108,14 @@ describe('background action integration', () => {
     ]));
     contextAvailable = true;
     vi.setSystemTime(Date.now() + 1500);
+    if (scenario === 'page not ready') {
+      await vi.waitFor(() => expect(console.warn).toHaveBeenCalledWith('[SmartSync] SCHEDULE_REFRESH codigo=PAGE_NOT_READY'),
+        { timeout: 5000, interval: 25 });
+      context.ready = true;
+      await new Promise<unknown>((resolve) => listener.mock.calls[0]![0]({ type: 'SCHOOLPACK_CONTEXT_READY' },
+        { ...sender, frameId: 0, url: mainUrl }, resolve));
+      vi.setSystemTime(Date.now() + 1500);
+    }
     await vi.waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(true),
       { timeout: 8000, interval: 25 });
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toHaveLength(1);

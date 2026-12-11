@@ -35,7 +35,7 @@ describe('SchoolPack action correlation', () => {
   it.each([true, false])('passes the cancellation target through correlation (request first: %s)', async (requestFirst) => {
     const matched = vi.fn(async () => {});
     const correlation = new SchoolPackActionCorrelation(async () => context('student'), () => 1200, matched);
-    const target = { level: 'inga1', classNumber: '78', startMs: 42 };
+    const target = { level: 'inga1', startMs: 42 };
     const complete = () => correlation.completed({ ...request('CANCELLATION'), cancellationTarget: target });
     const click = () => correlation.intent(1, intent('CANCELLATION'), 2, 'iframe-document', context('student'));
     if (requestFirst) { await complete(); await click(); } else { await click(); await complete(); }
@@ -46,7 +46,7 @@ describe('SchoolPack action correlation', () => {
   it('handles a verified cancellation request even if the click signal is unavailable', async () => {
     const matched = vi.fn(async () => {});
     const correlation = new SchoolPackActionCorrelation(async () => context('student'), () => 1200, matched);
-    const target = { level: 'inga1', classNumber: '78', startMs: 42 };
+    const target = { level: 'inga1', startMs: 42 };
     await correlation.completed({ ...request('CANCELLATION'), cancellationTarget: target });
     expect(matched).toHaveBeenCalledOnce();
     expect(matched).toHaveBeenCalledWith(1, context('student'), target);
@@ -57,7 +57,7 @@ describe('SchoolPack action correlation', () => {
     const pending = vi.fn(async (_tabId: number, _action: string, _anchor?: { fingerprint: string; documentToken: string }, _id?: string) => {});
     const correlation = new SchoolPackActionCorrelation(async () => available ? context('student') : null, () => 1200,
       async () => {}, async () => {}, pending);
-    const target = { level: 'inga1', classNumber: '78', startMs: 42 };
+    const target = { level: 'inga1', startMs: 42 };
     const complete = () => correlation.completed({ ...request('CANCELLATION'), cancellationTarget: target });
     const click = () => correlation.intent(1, intent('CANCELLATION'), 2, 'iframe-document', context('student'));
     if (requestFirst) {

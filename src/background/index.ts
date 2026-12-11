@@ -89,8 +89,10 @@ const coordinator = new ScheduleRefreshCoordinator(chrome.storage.local as Stora
     const candidates = [entry.tabId, ...openTabs.flatMap((tab) =>
       typeof tab.id === 'number' && tab.id !== entry.tabId ? [tab.id] : [])];
     let context: Awaited<ReturnType<typeof actionContext>> = null;
+    let sameStudentNotReady = false;
     for (const candidate of candidates) {
       const current = await actionContext(candidate);
+      if (current && !current.ready && current.fingerprint === entry.fingerprint) sameStudentNotReady = true;
       if (current?.ready && current.fingerprint === entry.fingerprint) {
         fetchTabId = candidate;
         context = current;
@@ -98,7 +100,7 @@ const coordinator = new ScheduleRefreshCoordinator(chrome.storage.local as Stora
       }
     }
     if (!context) {
-      logger.warn('SCHEDULE_REFRESH codigo=CONTEXT_UNAVAILABLE');
+      logger.warn(`SCHEDULE_REFRESH codigo=${sameStudentNotReady ? 'PAGE_NOT_READY' : 'CONTEXT_UNAVAILABLE'}`);
       return 'blocked';
     }
     if (!(await handle.startAutomatic(fetchTabId)).granted) {
@@ -178,7 +180,7 @@ async function cancellationCandidate(context: SchoolPackActionContext, target: C
     const eventId = await matchCancellationTarget(target, data.classes);
     if (!eventId) {
       const counts = cancellationMatchCounts(target, data.classes);
-      logger.warn(`CANCELLATION_CANDIDATE codigo=CLASS_NOT_UNIQUE nivel=${counts.level} numero=${counts.number} hora=${counts.start} coincidencias=${counts.combined}`);
+      logger.warn(`CANCELLATION_CANDIDATE codigo=CLASS_NOT_UNIQUE nivel=${counts.level} hora=${counts.start} coincidencias=${counts.combined}`);
       return undefined;
     }
     const linkContext = await linking.context(destination, false);

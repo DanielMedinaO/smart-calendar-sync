@@ -179,7 +179,7 @@ describe('SchoolPackActionDetector', () => {
     await Promise.resolve();
     expect(observed).toHaveBeenCalledWith(expect.objectContaining({
       action: 'CANCELLATION',
-      cancellationTarget: { level: 'inga1', classNumber: '78', startMs: Date.parse('2026-12-20T12:00:00Z') },
+      cancellationTarget: { level: 'inga1', startMs: Date.parse('2026-12-20T12:00:00Z') },
     }));
     expect(JSON.stringify(vi.mocked(console.info).mock.calls)).not.toContain('INGA1');
   });
