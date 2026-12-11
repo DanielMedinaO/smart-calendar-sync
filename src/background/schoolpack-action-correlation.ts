@@ -20,6 +20,7 @@ interface UnverifiedRequest {
   tabId: number;
   action: SchoolPackAction;
   timeStamp: number;
+  cancellationTarget?: CancellationTarget;
 }
 
 /**
@@ -33,12 +34,14 @@ export class SchoolPackActionCorrelation {
   private readonly now: () => number;
   private readonly onMatch: (tabId: number, context: SchoolPackActionContext, target?: CancellationTarget) => Promise<void>;
   private readonly onUnmatched: (tabId: number, context: SchoolPackActionContext) => Promise<void>;
-  private readonly onUnverified: (tabId: number, action: SchoolPackAction, anchor?: SchoolPackActionContext, id?: string) => Promise<void>;
+  private readonly onUnverified: (tabId: number, action: SchoolPackAction, anchor?: SchoolPackActionContext, id?: string,
+    target?: CancellationTarget) => Promise<void>;
 
   constructor(contextForTab: (tabId: number) => Promise<SchoolPackActionContext | null>, now: () => number = Date.now,
     onMatch: (tabId: number, context: SchoolPackActionContext, target?: CancellationTarget) => Promise<void> = async () => {},
     onUnmatched: (tabId: number, context: SchoolPackActionContext) => Promise<void> = async () => {},
-    onUnverified: (tabId: number, action: SchoolPackAction, anchor?: SchoolPackActionContext, id?: string) => Promise<void> = async () => {}) {
+    onUnverified: (tabId: number, action: SchoolPackAction, anchor?: SchoolPackActionContext, id?: string,
+      target?: CancellationTarget) => Promise<void> = async () => {}) {
     this.contextForTab = contextForTab;
     this.now = now;
     this.onMatch = onMatch;
@@ -83,12 +86,13 @@ export class SchoolPackActionCorrelation {
           const matched = index < 0 ? undefined : this.intents[index];
           const id = matched ? undefined : crypto.randomUUID();
           if (id) {
-            this.unverifiedRequests.push({ id, tabId, action, timeStamp });
+            this.unverifiedRequests.push({ id, tabId, action, timeStamp, ...(target ? { cancellationTarget: target } : {}) });
             if (this.unverifiedRequests.length > MAX_SIGNALS) this.unverifiedRequests.shift();
           }
           if (matched) console.info(`[SchoolPackActionDetector] SCHOOLPACK_ACTION_DETECTED action=${action}`);
-          await this.onUnverified(tabId, action, matched
-            ? { documentToken: matched.documentToken, fingerprint: matched.fingerprint } : undefined, id);
+          const anchor = matched ? { documentToken: matched.documentToken, fingerprint: matched.fingerprint } : undefined;
+          if (target) await this.onUnverified(tabId, action, anchor, id, target);
+          else await this.onUnverified(tabId, action, anchor, id);
           if (matched) this.intents.splice(index, 1);
         }
         return;
@@ -107,10 +111,20 @@ export class SchoolPackActionCorrelation {
       if (index >= 0) {
         const request = this.unverifiedRequests[index]!;
         console.info(`[SchoolPackActionDetector] SCHOOLPACK_ACTION_DETECTED action=${action}`);
-        await this.onUnverified(tabId, action, context, request.id);
+        if (request.cancellationTarget) await this.onUnverified(tabId, action, context, request.id, request.cancellationTarget);
+        else await this.onUnverified(tabId, action, context, request.id);
         this.unverifiedRequests.splice(index, 1);
         return;
       }
+    }
+    if (own === this.requests && action === 'CANCELLATION' && target) {
+      const index = this.intents.findIndex((intent) => intent.tabId === tabId && intent.action === action &&
+        intent.fingerprint === context.fingerprint && intent.documentToken === context.documentToken &&
+        timeStamp >= intent.timeStamp && timeStamp - intent.timeStamp <= WINDOW_MS);
+      if (index >= 0) this.intents.splice(index, 1);
+      console.info('[SchoolPackActionDetector] CANCELLATION_CORRELATION codigo=REQUEST_VERIFIED');
+      await this.onMatch(tabId, context, target);
+      return;
     }
     const signal: Signal = { tabId, action, timeStamp, frameId, ...(documentId ? { documentId } : {}),
       fingerprint: context.fingerprint, documentToken: context.documentToken, ...(target ? { cancellationTarget: target } : {}) };

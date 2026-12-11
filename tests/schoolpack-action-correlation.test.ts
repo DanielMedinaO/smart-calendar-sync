@@ -40,6 +40,37 @@ describe('SchoolPack action correlation', () => {
     const click = () => correlation.intent(1, intent('CANCELLATION'), 2, 'iframe-document', context('student'));
     if (requestFirst) { await complete(); await click(); } else { await click(); await complete(); }
     expect(matched).toHaveBeenCalledWith(1, context('student'), target);
+    expect(matched).toHaveBeenCalledOnce();
+  });
+
+  it('handles a verified cancellation request even if the click signal is unavailable', async () => {
+    const matched = vi.fn(async () => {});
+    const correlation = new SchoolPackActionCorrelation(async () => context('student'), () => 1200, matched);
+    const target = { level: 'inga1', classNumber: '78', startMs: 42 };
+    await correlation.completed({ ...request('CANCELLATION'), cancellationTarget: target });
+    expect(matched).toHaveBeenCalledOnce();
+    expect(matched).toHaveBeenCalledWith(1, context('student'), target);
+  });
+
+  it.each([true, false])('retains the cancellation target when context is unavailable (request first: %s)', async (requestFirst) => {
+    let available = false;
+    const pending = vi.fn(async (_tabId: number, _action: string, _anchor?: { fingerprint: string; documentToken: string }, _id?: string) => {});
+    const correlation = new SchoolPackActionCorrelation(async () => available ? context('student') : null, () => 1200,
+      async () => {}, async () => {}, pending);
+    const target = { level: 'inga1', classNumber: '78', startMs: 42 };
+    const complete = () => correlation.completed({ ...request('CANCELLATION'), cancellationTarget: target });
+    const click = () => correlation.intent(1, intent('CANCELLATION'), 2, 'iframe-document', context('student'));
+    if (requestFirst) {
+      await complete();
+      const id = pending.mock.calls[0]![3];
+      available = true;
+      await click();
+      expect(pending).toHaveBeenLastCalledWith(1, 'CANCELLATION', context('student'), id, target);
+    } else {
+      await click();
+      await complete();
+      expect(pending).toHaveBeenLastCalledWith(1, 'CANCELLATION', context('student'), undefined, target);
+    }
   });
 
   it('does not combine different tabs, students, or expired signals', async () => {

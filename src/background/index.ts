@@ -15,7 +15,9 @@ import { isSchoolPackActionContext, isSchoolPackActionIntentMessage, isSmartClas
 import { isSmartTabUrl } from '../services/smart-tabs.service';
 import { ScheduleRefreshCoordinator, SCHEDULE_REFRESH_ALARM } from './schedule-refresh-coordinator';
 import { STORAGE_KEY_SYNC_QUEUE } from '../models/storage.model';
-import { matchCancellationTarget } from './schoolpack-cancellation';
+import { cancellationMatchCounts, matchCancellationTarget } from './schoolpack-cancellation';
+import type { CancellationTarget } from './schoolpack-cancellation';
+import type { SchoolPackActionContext } from '../models/messages';
 
 chrome.runtime.onInstalled.addListener(() => {
   logger.info('Service worker installed.');
@@ -154,30 +156,50 @@ const coordinator = new ScheduleRefreshCoordinator(chrome.storage.local as Stora
     actionFetchActive = false;
   }
 });
-const correlation = new SchoolPackActionCorrelation(actionContext, Date.now, async (tabId, context, target) => {
-  let cancellation: CancellationJob | undefined;
-  if (target) {
-    try {
-      const [destination, data] = await Promise.all([linking.get(), storage.getData()]);
-      const eventId = destination?.studentFingerprint === context.fingerprint && data &&
-        await storage.classesBelongTo(destination.googleSub, data.fetchedAt)
-        ? await matchCancellationTarget(target, data.classes) : null;
-      const linkContext = destination && eventId ? await linking.context(destination, false) : null;
-      if (eventId && linkContext) {
-        cancellation = { eventId, startMs: target.startMs, context: linkContext };
-        logger.info('CANCELLATION_CANDIDATE codigo=UNIQUE_MATCH');
-      } else {
-        logger.warn('CANCELLATION_CANDIDATE codigo=UNVERIFIED');
-      }
-    } catch {
-      logger.warn('CANCELLATION_CANDIDATE codigo=VALIDATION_FAILED');
+async function cancellationCandidate(context: SchoolPackActionContext, target: CancellationTarget): Promise<CancellationJob | undefined> {
+  try {
+    const [destination, data] = await Promise.all([linking.get(), storage.getData()]);
+    if (!destination) {
+      logger.warn('CANCELLATION_CANDIDATE codigo=LINK_MISSING');
+      return undefined;
     }
+    if (destination.studentFingerprint !== context.fingerprint) {
+      logger.warn('CANCELLATION_CANDIDATE codigo=STUDENT_MISMATCH');
+      return undefined;
+    }
+    if (!data) {
+      logger.warn('CANCELLATION_CANDIDATE codigo=SNAPSHOT_MISSING');
+      return undefined;
+    }
+    if (!await storage.classesBelongTo(destination.googleSub, data.fetchedAt)) {
+      logger.warn('CANCELLATION_CANDIDATE codigo=OWNER_MISMATCH');
+      return undefined;
+    }
+    const eventId = await matchCancellationTarget(target, data.classes);
+    if (!eventId) {
+      const counts = cancellationMatchCounts(target, data.classes);
+      logger.warn(`CANCELLATION_CANDIDATE codigo=CLASS_NOT_UNIQUE nivel=${counts.level} numero=${counts.number} hora=${counts.start} coincidencias=${counts.combined}`);
+      return undefined;
+    }
+    const linkContext = await linking.context(destination, false);
+    if (!linkContext) {
+      logger.warn('CANCELLATION_CANDIDATE codigo=LINK_CONTEXT_MISSING');
+      return undefined;
+    }
+    logger.info('CANCELLATION_CANDIDATE codigo=UNIQUE_MATCH');
+    return { eventId, startMs: target.startMs, context: linkContext };
+  } catch {
+    logger.warn('CANCELLATION_CANDIDATE codigo=VALIDATION_FAILED');
+    return undefined;
   }
-  await coordinator.invalidate(tabId, context, false, cancellation);
+}
+const correlation = new SchoolPackActionCorrelation(actionContext, Date.now, async (tabId, context, target) => {
+  await coordinator.invalidate(tabId, context, false, target ? await cancellationCandidate(context, target) : undefined);
 }, (tabId, context) => coordinator.ambiguous(tabId, context),
-  async (tabId, action, anchor, id) => {
+  async (tabId, action, anchor, id, target) => {
+    if (action === 'CANCELLATION') logger.warn(`CANCELLATION_CORRELATION codigo=${anchor ? 'CONTEXT_TEMPORARILY_UNAVAILABLE' : 'WAITING_FOR_INTENT'}`);
     if (anchor) {
-      await coordinator.invalidate(tabId, anchor, true);
+      await coordinator.invalidate(tabId, anchor, true, target ? await cancellationCandidate(anchor, target) : undefined);
       if (id) await coordinator.resolveUnverified(id);
     } else if (id) {
       await coordinator.holdUnverified(tabId, action, id);
@@ -245,6 +267,7 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
     if (!isSchoolPackActionContext(message) ||
         (message.action === 'BOOKING' && path !== '/idiomas/wv0614a.aspx') ||
         (message.action === 'CANCELLATION' && path !== '/idiomas/wv0613.aspx')) return false;
+    if (message.action === 'CANCELLATION') logger.info('CANCELLATION_INTENT codigo=RECEIVED');
     const tabId = sender.tab.id;
     const frameId = sender.frameId;
     const documentId = sender.documentId;

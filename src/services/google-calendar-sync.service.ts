@@ -46,6 +46,11 @@ export class GoogleCalendarSyncService {
   async deleteCancelled(fetched: SyncFetchResult, cancellations: CancellationJob[]): Promise<number> {
     if (!fetched.response.success || !fetched.response.cancellationEvidence || !fetched.response.queryRange ||
         fetched.response.skippedCount !== 0 || !fetched.studentFingerprint) {
+      const code = !fetched.response.success ? 'FETCH_FAILED'
+        : !fetched.response.cancellationEvidence ? 'XML_EVIDENCE_INVALID'
+          : !fetched.response.queryRange ? 'RANGE_MISSING'
+            : fetched.response.skippedCount !== 0 ? 'CLASSES_SKIPPED' : 'STUDENT_MISSING';
+      logger.warn(`CANCELLATION_EVIDENCE codigo=${code}`);
       throw new GoogleCalendarError('INCOMPLETE_CLASSES', 'No se pudo verificar el horario para la cancelación.');
     }
     const response = fetched.response;
@@ -94,6 +99,7 @@ export class GoogleCalendarSyncService {
         continue;
       }
       if (item.startMs < bogotaDayStartMs(range.from) || item.startMs >= bogotaDayStartMs(range.to)) {
+        logger.warn('CANCELLATION_EVIDENCE codigo=OUTSIDE_RANGE');
         throw new GoogleCalendarError('INCOMPLETE_CLASSES', 'La consulta no cubre la clase cancelada.');
       }
       if (data.classes.some((entry) => parseSmartDateTime(entry.startTime)?.epochMs === item.startMs)) {
@@ -140,7 +146,10 @@ export class GoogleCalendarSyncService {
             await assertMissing();
             break;
           }
-          if (error instanceof GoogleCalendarError && error.status === 412 && attempt === 0) continue;
+          if (error instanceof GoogleCalendarError && error.status === 412 && attempt === 0) {
+            logger.warn('EVENT_DELETE_RECHECK codigo=ETAG_CHANGED');
+            continue;
+          }
           throw error;
         }
       }

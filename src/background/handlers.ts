@@ -246,6 +246,10 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
     let response: SyncResponse = action?.kind === 'manual'
       ? await sync.sync(action.confirmCreation, action.confirmDestination, refresh, deps.syncProgress, action.confirmLegacy)
       : await sync.syncAutomatic(refresh);
+    if (job.cancellations?.length && (!response.ok || response.result.failed !== 0 || response.result.nextClass === 'failed')) {
+      const code = response.ok ? 'EVENT_SYNC_FAILED' : response.code;
+      logger.warn(`CANCELLATION_BLOCKED codigo=${/^[A-Z0-9_]{1,80}$/.test(code) ? code : 'SYNC_ERROR'}`);
+    }
     if (response.ok && response.result.failed === 0 && response.result.nextClass !== 'failed' && job.cancellations?.length) {
       try {
         if (!latestFetch) throw new GoogleCalendarError('INCOMPLETE_CLASSES', 'No se pudo verificar el horario.');

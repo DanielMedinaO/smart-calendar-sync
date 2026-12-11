@@ -28,7 +28,7 @@ afterEach(() => {
 });
 
 describe('background action integration', () => {
-  it('cancels the selected class through the registered interceptor, refresh and persistent queue', async () => {
+  it.each(['normal', 'context unavailable', 'no click signal'])('cancels through the interceptor and queue: %s', async (scenario) => {
     vi.setSystemTime(new Date('2026-12-07T12:00:00Z'));
     const area = createFakeArea();
     const linking = new AccountLinkingService(area);
@@ -58,6 +58,7 @@ describe('background action integration', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
     const context = { fingerprint, documentToken, ready: true };
+    let contextAvailable = true;
     const empty = { success: true as const, classes: [], fetchedAt: new Date().toISOString(), skippedCount: 0,
       cancellationEvidence: true, queryRange: { from: '2026-12-01', to: '2027-01-01' } };
     const listener = vi.fn((_: (message: unknown, sender: chrome.runtime.MessageSender, respond: (value: unknown) => void) => boolean) => {});
@@ -75,7 +76,7 @@ describe('background action integration', () => {
         onAlarm: { addListener: vi.fn() } },
       tabs: { get: vi.fn(async () => ({ id: 1, url: mainUrl })), query: vi.fn(async () => [{ id: 1, url: mainUrl }]),
         sendMessage: vi.fn(async (_id: number, message: { type: string }) =>
-          message.type === 'SCHOOLPACK_ACTION_CONTEXT' ? context :
+          message.type === 'SCHOOLPACK_ACTION_CONTEXT' ? (contextAvailable ? context : null) :
             message.type === 'SCHOOLPACK_ACTION_REFRESH' ? { ...context, response: empty } : undefined) },
       webRequest: { onBeforeRequest: { addListener: before }, onCompleted: { addListener: completed },
         onErrorOccurred: { addListener: vi.fn() } },
@@ -87,9 +88,12 @@ describe('background action integration', () => {
       url: endpoint, tab: { id: 1, url: mainUrl, index: 0, pinned: false, highlighted: false, active: true,
         incognito: false, selected: true, discarded: false, autoDiscardable: true, frozen: false,
         lastAccessed: Date.now(), groupId: -1, windowId: 1 } };
-    await new Promise<unknown>((resolve) => listener.mock.calls[0]![0]({
-      type: 'SCHOOLPACK_ACTION_INTENT', action: 'CANCELLATION', timeStamp: Date.now(), fingerprint, documentToken,
-    }, sender, resolve));
+    if (scenario !== 'no click signal') {
+      await new Promise<unknown>((resolve) => listener.mock.calls[0]![0]({
+        type: 'SCHOOLPACK_ACTION_INTENT', action: 'CANCELLATION', timeStamp: Date.now(), fingerprint, documentToken,
+      }, sender, resolve));
+    }
+    contextAvailable = scenario !== 'context unavailable';
     const common = { requestId: 'cancel-1', tabId: 1, frameId: 3, parentFrameId: 0, method: 'POST',
       url: endpoint, timeStamp: Date.now(), type: 'xmlhttprequest' as const };
     const gxState = { _EventName: "E'ELIMINAR'.", vTPECODASI: '78', AV13TPecodAsi: '78',
@@ -101,6 +105,7 @@ describe('background action integration', () => {
     await vi.waitFor(() => expect(area.data.schoolpackScheduleInvalidations).toMatchObject([
       { cancellations: [{ eventId: event.id }] },
     ]));
+    contextAvailable = true;
     vi.setSystemTime(Date.now() + 1500);
     await vi.waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(true),
       { timeout: 8000, interval: 25 });

@@ -184,6 +184,15 @@ describe('SchoolPackActionDetector', () => {
     expect(JSON.stringify(vi.mocked(console.info).mock.calls)).not.toContain('INGA1');
   });
 
+  it('reports an unusable cancellation target without logging the request data', async () => {
+    const api = setup();
+    api.before(beforeDetails({ requestBody: form("E'ELIMINAR'.") }));
+    api.completed(completedDetails());
+    await Promise.resolve();
+    expect(console.warn).toHaveBeenCalledWith('[SchoolPackActionDetector] CANCELLATION_TARGET codigo=ROW_INVALID');
+    expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toContain('synthetic-secret');
+  });
+
   it('does not emit a cancellation when the request fails with an HTTP error', async () => {
     const observed = vi.fn();
     const api = setup(undefined, observed);

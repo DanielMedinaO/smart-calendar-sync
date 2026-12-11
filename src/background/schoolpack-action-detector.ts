@@ -1,6 +1,6 @@
 import { SMART_ORIGIN } from '../services/smart-constants';
 import { isSmartTabUrl } from '../services/smart-tabs.service';
-import { cancellationTarget, type CancellationTarget } from './schoolpack-cancellation';
+import { inspectCancellationTarget, type CancellationTarget } from './schoolpack-cancellation';
 
 type Action = 'POSSIBLE_BOOKING' | 'CANCELLATION' | 'REFRESH';
 type Classification = Action | 'UNKNOWN';
@@ -123,6 +123,7 @@ interface Pending {
   action: Action;
   timeStamp: number;
   cancellationTarget?: CancellationTarget;
+  cancellationTargetCode?: string;
   valid: boolean | undefined;
   end?: End;
   timer: ReturnType<typeof setTimeout>;
@@ -164,12 +165,19 @@ export class SchoolPackActionDetector {
     if (details.method !== 'POST' || !Number.isInteger(details.tabId) || details.tabId < 0 || !isEndpoint(details.url)) return;
     const state = extractGxState(details.requestBody);
     const event = state?._EventName;
-    if (typeof event !== 'string' || !event) return;
+    if (typeof event !== 'string' || !event) {
+      console.warn('[SchoolPackActionDetector] SCHOOLPACK_REQUEST codigo=GXSTATE_UNREADABLE');
+      return;
+    }
     const action = classifySchoolPackEvent(event);
-    if (action === 'UNKNOWN') return;
+    if (action === 'UNKNOWN') {
+      console.warn('[SchoolPackActionDetector] SCHOOLPACK_REQUEST codigo=EVENT_UNRECOGNIZED');
+      return;
+    }
 
     const { requestId, tabId, frameId, documentId, timeStamp } = details;
-    const target = action === 'CANCELLATION' && state ? cancellationTarget(state) : null;
+    const inspection = action === 'CANCELLATION' && state ? inspectCancellationTarget(state) : undefined;
+    const target = inspection?.target;
     this.remove(requestId);
     if (this.pending.size >= MAX_PENDING) {
       const oldest = this.pending.keys().next().value;
@@ -182,6 +190,7 @@ export class SchoolPackActionDetector {
       action,
       timeStamp,
       ...(target ? { cancellationTarget: target } : {}),
+      ...(inspection && !target ? { cancellationTargetCode: inspection.code } : {}),
       valid: undefined,
       timer: this.expiryTimer(requestId),
     };
@@ -202,6 +211,9 @@ export class SchoolPackActionDetector {
         return;
       }
       console.info(`[SchoolPackActionDetector] ${entry.action} observed`);
+      if (entry.cancellationTargetCode) {
+        console.warn(`[SchoolPackActionDetector] CANCELLATION_TARGET codigo=${entry.cancellationTargetCode}`);
+      }
       this.finish(requestId, entry);
     }, () => {
       if (this.pending.get(requestId) !== entry) return;
