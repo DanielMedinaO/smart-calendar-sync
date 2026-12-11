@@ -231,7 +231,7 @@ tests/                 Pruebas unitarias (fixtures sintéticos en tests/fixtures
 
 ### 5. Configurar `public/manifest.json`
 ```json
-"permissions": ["storage", "identity"],
+"permissions": ["storage", "identity", "alarms", "webRequest"],
 "host_permissions": ["https://schoolpack.smart.edu.co/*", "https://www.googleapis.com/*"],
 "oauth2": {
   "client_id": "<TU_CLIENT_ID>.apps.googleusercontent.com",
@@ -280,8 +280,16 @@ Los límites de frecuencia transitorios de Google se distinguen de los límites 
 
 ## Seguridad y permisos
 
-- Permisos: `storage` (caché y cola local), `identity` (OAuth con Google), `alarms` (recuperación de trabajos) y `host_permissions` para `https://schoolpack.smart.edu.co/*` y `https://www.googleapis.com/*` (Calendar y UserInfo). No se piden `cookies`, `tabs` ni acceso a todos los sitios. Los únicos scopes son `openid` y `calendar.app.created`.
+- Permisos: `storage` (caché y cola local), `identity` (OAuth con Google), `alarms` (recuperación de trabajos), `webRequest` (diagnóstico pasivo de SchoolPack) y `host_permissions` para `https://schoolpack.smart.edu.co/*` y `https://www.googleapis.com/*` (Calendar y UserInfo). No se piden `cookies`, `tabs`, `webRequestBlocking` ni acceso a todos los sitios. Los únicos scopes son `openid` y `calendar.app.created`.
 - El content script solo se inyecta en `https://schoolpack.smart.edu.co/idiomas/*`, solo en el frame principal, y solo responde a mensajes de este background.
 - Los mensajes de SchoolPack no admiten URLs: el endpoint es una constante. Los únicos clics automatizados en SchoolPack son sobre el botón Horario y el cierre de ese mismo calendario; la extensión no reserva, cancela ni modifica clases.
 - No se leen cookies ni se almacenan contraseñas; Chrome Identity administra los tokens y su expiración. No se guardan tokens en storage ni se envían al popup o content script, y no se imprimen. Las clases se guardan solo en `chrome.storage.local` (sin `notes` ni XML) y se pueden borrar desde el popup; no se imprimen respuestas XML, no se cargan scripts remotos ni hay consultas periódicas (solo una recuperación por carga de página).
 - Los datos del servidor se muestran con `textContent`; nunca con `innerHTML`.
+
+## Diagnóstico pasivo de acciones de SchoolPack
+
+El service worker observa únicamente solicitudes POST al endpoint oficial `/idiomas/wv0613.aspx` desde pestañas de SchoolPack. Extrae solo `_EventName` de `GXState`, sin guardar ni registrar el formulario, URL con parámetros o datos privados. `ERFR.0008` se registra como `POSSIBLE_BOOKING`, `E'ELIMINAR'.` como `CANCELLATION` y `ERFR.` como `REFRESH`; son señales observadas, no confirmaciones de una operación exitosa. Un estado HTTP 200 tampoco confirma el resultado de negocio.
+
+La correlación por solicitud vive solo en memoria, durante un máximo de 60 segundos y con un límite de 256 solicitudes; un reinicio del service worker puede perderla. El detector no consulta horarios, no inicia sincronizaciones ni modifica solicitudes.
+
+Para comprobarlo, compila la extensión, recárgala en `chrome://extensions`, abre «Service worker» en los detalles de la extensión y observa su consola. Con una sesión real de SchoolPack, realiza una asignación o cancelación y busca mensajes `[SchoolPackActionDetector] ... observed` y `Request completed` (con código HTTP y duración). Verifica las señales en Chrome antes de considerarlas definitivas; no compartas capturas que incluyan información privada.

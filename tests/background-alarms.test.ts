@@ -27,6 +27,11 @@ it('registers Chrome Alarms and recovers interrupted work when the worker starts
     alarms: { get: vi.fn(async () => undefined), create, clear: vi.fn(async () => true), onAlarm: { addListener: onAlarm } },
     identity: { getAuthToken: vi.fn(), removeCachedAuthToken: vi.fn(), clearAllCachedAuthTokens: vi.fn() },
     tabs: { query: vi.fn(async () => []), sendMessage: vi.fn() },
+    webRequest: {
+      onBeforeRequest: { addListener: vi.fn() },
+      onCompleted: { addListener: vi.fn() },
+      onErrorOccurred: { addListener: vi.fn() },
+    },
   });
   vi.resetModules();
   await import('../src/background/index');

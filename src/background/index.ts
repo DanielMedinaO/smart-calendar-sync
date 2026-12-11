@@ -8,6 +8,9 @@ import { StorageService } from '../services/storage.service';
 import { logger } from '../utils/logger';
 import { createBackgroundHandler } from './handlers';
 import { SYNC_QUEUE_ALARM, SYNC_QUEUE_WATCHDOG_ALARM } from '../services/sync-queue.service';
+import { SchoolPackActionDetector } from './schoolpack-action-detector';
+
+new SchoolPackActionDetector(chrome.webRequest, chrome.tabs).register();
 
 chrome.runtime.onInstalled.addListener(() => {
   logger.info('Service worker installed.');

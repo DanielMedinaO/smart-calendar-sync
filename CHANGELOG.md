@@ -1,5 +1,10 @@
 # Changelog
 
+## Sin publicar — diagnóstico de SchoolPack
+
+- Detector pasivo de eventos observados en SchoolPack, limitado a diagnóstico y sin iniciar sincronizaciones. Las señales de asignación y cancelación requieren validación real en Chrome.
+- Se añade el permiso `webRequest` sin bloqueo ni cambios en OAuth.
+
 ## 0.4.0 — candidata de desarrollo
 
 ### Disponible
