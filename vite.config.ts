@@ -7,16 +7,16 @@ import { defineConfig } from 'vitest/config'
  *    It is built separately so the bundler never extracts shared chunks into it.
  */
 export default defineConfig(({ mode }) => {
-  if (mode === 'content') {
+  if (mode === 'content' || mode === 'action') {
     return {
       build: {
         outDir: 'dist',
         emptyOutDir: false,
         lib: {
-          entry: 'src/content/index.ts',
+          entry: mode === 'content' ? 'src/content/index.ts' : 'src/content/action-index.ts',
           formats: ['iife'],
-          name: 'SmartCalendarSyncContent',
-          fileName: () => 'content.js',
+          name: mode === 'content' ? 'SmartCalendarSyncContent' : 'SmartCalendarSyncActionContent',
+          fileName: () => mode === 'content' ? 'content.js' : 'action-content.js',
         },
       },
     }

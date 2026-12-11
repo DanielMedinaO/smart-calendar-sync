@@ -1,8 +1,8 @@
 # Changelog
 
-## Sin publicar — diagnóstico de SchoolPack
+## Sin publicar — acciones de SchoolPack
 
-- Detector pasivo de eventos observados en SchoolPack, limitado a diagnóstico y sin iniciar sincronizaciones. Las señales de asignación y cancelación requieren validación real en Chrome.
+- Detector de acciones de SchoolPack y recuperación del horario tras correlacionar intenciones confiables con solicitudes, con sincronización automática del snapshot verificado. La asignación requiere validación real en Chrome.
 - Se añade el permiso `webRequest` sin bloqueo ni cambios en OAuth.
 
 ## 0.4.0 — candidata de desarrollo
@@ -20,5 +20,5 @@
 
 - Validación manual en Chrome con sesiones reales de SchoolPack y Google Calendar antes de cerrar o publicar la versión.
 - Confirmar contra el DOM y el comportamiento actuales de SchoolPack la señal de carga y el cierre del modal Horario.
-- Cancelaciones, reprogramaciones, reconciliación completa de calendarios y consultas periódicas a SchoolPack no están implementadas.
+- La eliminación en Calendar de clases canceladas, la reconciliación completa y las consultas periódicas a SchoolPack no están implementadas.
 - La extensión no se ha publicado en Chrome Web Store.

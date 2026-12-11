@@ -42,6 +42,9 @@ export interface BackgroundDeps {
   alarms?: QueueAlarm;
   getQueueAlarms?: () => Promise<boolean>;
   queueStorage?: StorageArea;
+  getStudentFingerprint?: (tabId: number) => Promise<string | null>;
+  isActionRefreshBusy?: () => boolean;
+  clearActionInvalidations?: () => Promise<void>;
 }
 
 export interface MessageSenderInfo {
@@ -263,17 +266,21 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
     return { data, fetchState, smartTabOpen };
   }
 
-  async function triggerAutoSync(fetched: SyncFetchResult): Promise<void> {
-    if (!deps.calendarSync || !deps.linking || !fetched.response.success || !fetched.studentFingerprint) return;
+  async function triggerAutoSync(fetched: SyncFetchResult): Promise<'enqueued' | 'not_applicable' | 'failed'> {
+    if (!deps.calendarSync || !deps.linking || !fetched.response.success || !fetched.studentFingerprint) return 'not_applicable';
     const linking = deps.linking;
     try {
       const destination = await linking.get();
-      if (!destination) return;
-      if (destination.studentFingerprint !== fetched.studentFingerprint) return;
+      if (!destination) return 'not_applicable';
+      if (destination.studentFingerprint !== fetched.studentFingerprint) return 'not_applicable';
       if (queue) {
         const context = await linking.context(destination, true);
-        if (context) await queue.enqueue(context, { kind: 'automatic', fetched });
-        return;
+        if (context) {
+          await queue.enqueue(context, { kind: 'automatic', fetched });
+          logger.info('AUTO_SYNC_ENQUEUED');
+          return 'enqueued';
+        }
+        return 'not_applicable';
       }
       const result = await deps.calendarSync.syncAutomatic(async () => {
         if (!await linking.matches(destination)) {
@@ -293,8 +300,10 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
       await storage.saveAutoSyncResult(destination.googleSub, result);
       if (result.ok) logger.info(`auto_sync exito=${result.result.failed === 0 && result.result.nextClass !== 'failed'} creadas=${result.result.created} existentes=${result.result.alreadyExists} restauradas=${result.result.restored} fallidas=${result.result.failed}`);
       else logger.warn(`auto_sync exito=false codigo=${result.code}`);
+      return 'enqueued';
     } catch (error) {
       logger.error(`auto_sync exito=false codigo=${error instanceof GoogleCalendarError ? error.code : 'AUTO_SYNC_FAILED'}`);
+      return 'failed';
     }
   }
 
@@ -304,11 +313,17 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
   }
 
   /** Results are accepted only from the tab that holds the fetch lease. */
-  async function finishAutomatic(tabId: number, response: SmartClassesResponse, studentDocument: string | null): Promise<boolean> {
+  async function finishAutomatic(tabId: number, response: SmartClassesResponse, studentDocument: string | null,
+    verifiedFingerprint?: string, verifyContext?: () => Promise<boolean>): Promise<boolean> {
     logger.info(`auto_report etapa=recibido exito=${response.success} documento=${studentDocument !== null}`);
     const state = await storage.getFetchState();
     if (state.status !== 'in_progress' || state.tabId !== tabId) {
       logger.warn('auto_report etapa=lease codigo=FETCH_LEASE_MISMATCH');
+      return false;
+    }
+    if (verifiedFingerprint && verifyContext && !await verifyContext()) {
+      await storage.endFetch();
+      logger.warn('auto_report etapa=identidad codigo=CONTEXT_CHANGED');
       return false;
     }
     logger.info('auto_report etapa=mensaje_valido');
@@ -328,6 +343,7 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
 
     // Classes are saved before any linking check: a stale link must never discard a valid result.
     const saved = await persist(response);
+    if (verifiedFingerprint && saved.success) logger.info('SCHEDULE_SNAPSHOT_PERSISTED');
     logger.info(`auto_report etapa=persistencia exito=${saved.success === response.success}`);
 
     if (saved.success && deps.linking) {
@@ -335,7 +351,7 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
         const linked = await deps.linking.get();
         logger.info(`auto_report etapa=vinculacion existente=${linked !== null}`);
         if (linked && identityKnown) {
-          let fingerprint: string | null = null;
+          let fingerprint: string | null = verifiedFingerprint ?? null;
           if (studentDocument) {
             try {
               fingerprint = await deps.linking.fingerprint(studentDocument);
@@ -343,7 +359,7 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
             } catch {
               logger.error('auto_report etapa=fingerprint codigo=FINGERPRINT_FAILED');
             }
-          } else {
+          } else if (!fingerprint) {
             logger.warn('auto_report etapa=fingerprint codigo=STUDENT_IDENTIFIER_MISSING');
           }
           const changed = await invalidateChangedDestination(fingerprint, sub);
@@ -355,14 +371,19 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
       }
     }
 
-    if (saved.success && studentDocument && deps.linking && deps.calendarSync) {
+    let autoSyncFailed = false;
+    if (saved.success && (studentDocument || verifiedFingerprint) && deps.linking && deps.calendarSync) {
       try {
-        const fingerprint = await deps.linking.fingerprint(studentDocument);
+        const fingerprint = verifiedFingerprint ?? await deps.linking.fingerprint(studentDocument!);
         const linking = deps.linking;
-        await triggerAutoSync({
+        const syncStatus = await triggerAutoSync({
           response: saved, studentFingerprint: fingerprint,
           verifyStudent: async () => {
             try {
+              if (verifiedFingerprint) {
+                if (verifyContext) return await verifyContext();
+                return deps.getStudentFingerprint ? await deps.getStudentFingerprint(tabId) === fingerprint : false;
+              }
               const document = await requestStudentDocument(tabs, tabId);
               return document !== null && await linking.fingerprint(document) === fingerprint;
             } catch {
@@ -371,12 +392,15 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
             }
           },
         });
+        autoSyncFailed = syncStatus === 'failed';
       } catch {
         logger.error('auto_sync exito=false codigo=FINGERPRINT_FAILED');
+        autoSyncFailed = true;
       }
     }
 
-    const ok = saved.success === response.success && (saved.success || saved.errorCode !== 'PERSISTENCE_ERROR');
+    const ok = saved.success === response.success && (saved.success || saved.errorCode !== 'PERSISTENCE_ERROR') &&
+      !(verifiedFingerprint && autoSyncFailed);
     logger.info(`auto_report etapa=respuesta ok=${ok}`);
     return ok;
   }
@@ -464,9 +488,10 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
     }
     if (isClearSmartDataMessage(message)) {
       if (!fromExtensionPage(sender)) return undefined;
-      if (deps.calendarSync?.syncing || manualFetch || queue?.busy) return Promise.resolve({ ok: false });
+      if (deps.calendarSync?.syncing || manualFetch || queue?.busy || deps.isActionRefreshBusy?.()) return Promise.resolve({ ok: false });
       return (async () => {
         await queue?.cancelWaiting();
+        await deps.clearActionInvalidations?.();
         await storage.clear();
         return { ok: true };
       })();
@@ -480,5 +505,5 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
     }
     return undefined;
   };
-  return Object.assign(handle, { queue });
+  return Object.assign(handle, { queue, startAutomatic, finishAutomatic });
 }

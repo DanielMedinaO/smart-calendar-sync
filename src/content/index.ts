@@ -3,6 +3,9 @@ import {
   MESSAGE_SMART_FETCH_FAILED,
   MESSAGE_SMART_FETCH_STARTED,
   MESSAGE_SMART_STATUS,
+  MESSAGE_SCHOOLPACK_ACTION_CONTEXT,
+  MESSAGE_SCHOOLPACK_ACTION_REFRESH,
+  MESSAGE_SCHOOLPACK_CONTEXT_READY,
   isFetchSmartClassesMessage,
   isGetStudentIdentityMessage,
   isSmartFetchStartedResponse,
@@ -17,6 +20,9 @@ import { logger } from '../utils/logger';
 import { createAutoRun } from './auto-run';
 import { createFetchHandler } from './fetch-handler';
 import { readStudentDocument } from './student-identity';
+import { AccountLinkingService } from '../services/account-linking.service';
+import type { StorageArea } from '../services/storage.service';
+import { isActionContextReady, refreshFromAction } from './action-refresh-context';
 
 function notifyProgress(status: ScheduleProgressStatus): void {
   const message: SmartStatusMessage = { type: MESSAGE_SMART_STATUS, status };
@@ -47,6 +53,9 @@ async function reportResult(response: SmartClassesResponse, studentDocument: str
 
 // Only the main frame answers; the query runs here so the page's own session is used.
 if (window.top === window) {
+  let documentToken = crypto.randomUUID();
+  let observedStudent = readStudentDocument(document);
+  const actionLinking = new AccountLinkingService(chrome.storage.local as StorageArea);
   // Leaving the page cancels any initialization in progress (and its observers/timers).
   const abort = new AbortController();
   window.addEventListener('pagehide', () => abort.abort(), { once: true });
@@ -58,6 +67,26 @@ if (window.top === window) {
     signal: abort.signal,
     onCloseFailed: () => logger.warn('The SchoolPack schedule could not be closed automatically.'),
   });
+
+  let contextReady = isActionContextReady(document);
+  const observer = new MutationObserver(() => {
+    const student = readStudentDocument(document);
+    const studentChanged = student !== observedStudent;
+    if (studentChanged) {
+      documentToken = crypto.randomUUID();
+      observedStudent = student;
+    }
+    const ready = isActionContextReady(document);
+    if (ready && (!contextReady || studentChanged)) {
+      void chrome.runtime.sendMessage({ type: MESSAGE_SCHOOLPACK_CONTEXT_READY }).catch(() => {
+        logger.warn('SCHOOLPACK_CONTEXT_READY codigo=BACKGROUND_UNAVAILABLE');
+      });
+    }
+    contextReady = ready;
+  });
+  observer.observe(document, { childList: true, subtree: true, characterData: true, attributes: true,
+    attributeFilter: ['src', 'style', 'class', 'hidden', 'aria-hidden', 'disabled', 'aria-disabled', 'id', 'value'] });
+  abort.signal.addEventListener('abort', () => observer.disconnect(), { once: true });
 
   async function fetchWithIdentity(): Promise<{ response: SmartClassesResponse; studentDocument: string | null }> {
     const before = readStudentDocument(document);
@@ -87,6 +116,43 @@ if (window.top === window) {
   chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
     // Accept only requests relayed by this extension's background (no tab, same id).
     if (sender.id !== chrome.runtime.id || sender.tab !== undefined) return false;
+    if (typeof message === 'object' && message !== null && 'type' in message &&
+        message.type === MESSAGE_SCHOOLPACK_ACTION_CONTEXT) {
+      const studentDocument = readStudentDocument(document);
+      const currentToken = documentToken;
+      if (!studentDocument) {
+        sendResponse(null);
+        return false;
+      }
+      void actionLinking.fingerprint(studentDocument).then(
+        (fingerprint) => {
+          if (documentToken !== currentToken || readStudentDocument(document) !== studentDocument) {
+            sendResponse(null);
+            return;
+          }
+          sendResponse({ documentToken: currentToken, fingerprint, ready: isActionContextReady(document) });
+        },
+        () => {
+          logger.error('SCHOOLPACK_ACTION_CONTEXT codigo=FINGERPRINT_FAILED');
+          sendResponse(null);
+        },
+      );
+      return true;
+    }
+    if (typeof message === 'object' && message !== null && 'type' in message &&
+        message.type === MESSAGE_SCHOOLPACK_ACTION_REFRESH &&
+        'documentToken' in message && message.documentToken === documentToken &&
+        'fingerprint' in message && typeof message.fingerprint === 'string' &&
+        /^[a-f0-9]{64}$/.test(message.fingerprint)) {
+      const expected = message.fingerprint;
+      const currentToken = documentToken;
+      void refreshFromAction(document, expected, currentToken, () => documentToken,
+        (value) => actionLinking.fingerprint(value), handleFetch).then(sendResponse, () => {
+        logger.error('SCHEDULE_REFRESH codigo=UNEXPECTED_ERROR');
+        sendResponse(null);
+      });
+      return true;
+    }
     if (isGetStudentIdentityMessage(message)) {
       sendResponse({ studentDocument: readStudentDocument(document) });
       return false;
@@ -97,6 +163,12 @@ if (window.top === window) {
     // Asynchronous response: keep the message channel open.
     return true;
   });
+
+  if (contextReady) {
+    void chrome.runtime.sendMessage({ type: MESSAGE_SCHOOLPACK_CONTEXT_READY }).catch(() => {
+      logger.warn('SCHOOLPACK_CONTEXT_READY codigo=BACKGROUND_UNAVAILABLE');
+    });
+  }
 
   // Diagnostic only: confirms injection on SchoolPack. No page data is read or logged.
   logger.info('Content script loaded on SchoolPack.');

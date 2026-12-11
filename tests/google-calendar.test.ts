@@ -12,6 +12,8 @@ import { createBackgroundHandler } from '../src/background/handlers';
 import { createFakeArea } from './fixtures/fake-storage';
 import { toSmartClass } from '../src/models/storage.model';
 import type { StoredSmartData } from '../src/models/storage.model';
+import { ScheduleRefreshCoordinator } from '../src/background/schedule-refresh-coordinator';
+import { SchoolPackActionCorrelation } from '../src/background/schoolpack-action-correlation';
 
 const now = '2026-12-07T12:00:00.000Z';
 const item: SmartClass = {
@@ -525,6 +527,7 @@ describe('Google Calendar sync', () => {
         const handler = createBackgroundHandler({
           storage: env.storage, googleAuth: env.auth, calendarSync: sync, linking: env.linking,
           tabs: { query: async () => [{ id: 1, url: tab.tab.url }], sendMessage },
+          getStudentFingerprint: async () => destination.studentFingerprint,
           extensionId: 'ext', extensionBaseUrl: 'chrome-extension://ext/',
           ...(queued ? { queueStorage: env.area, alarms: { create: async () => {}, clear: async () => true } } : {}),
         });
@@ -550,6 +553,88 @@ describe('Google Calendar sync', () => {
         .toMatchObject({ ok: true });
       expect(env.sendMessage.mock.calls.filter(([, message]) => message.type === 'FETCH_SMART_CLASSES')).toHaveLength(1);
       expect(env.area.data.syncQueue).toEqual([]);
+    });
+
+    it('persists a verified booking snapshot and queues Calendar synchronization without sending a document', async () => {
+      const env = await prepare(true);
+      expect(await env.handler.startAutomatic(1)).toEqual({ granted: true });
+      expect(await env.handler.finishAutomatic(1, response, null, env.destination.studentFingerprint)).toBe(true);
+      expect((await env.storage.getData())?.classes).toHaveLength(1);
+      expect(env.writes()).toHaveLength(1);
+      expect(env.area.data.syncQueue).toEqual([]);
+      expect(env.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('does not duplicate a class when a verified booking does not change the schedule', async () => {
+      const env = await prepare(true);
+      const original = env.fetchMock.getMockImplementation()!;
+      let created: Record<string, unknown> | undefined;
+      env.fetchMock.mockImplementation(async (url, init) => {
+        if (String(url).includes('/events') && init?.method === 'POST') {
+          if (created) return json({}, 409);
+          created = JSON.parse(String(init.body)) as Record<string, unknown>;
+          return json({ id: created.id });
+        }
+        if (String(url).includes('/events/') && init?.method === 'GET' && created) {
+          return json({ ...created, status: 'confirmed' });
+        }
+        return original(url, init);
+      });
+      for (let index = 0; index < 2; index++) {
+        expect(await env.handler.startAutomatic(1)).toEqual({ granted: true });
+        expect(await env.handler.finishAutomatic(1, response, null, env.destination.studentFingerprint)).toBe(true);
+      }
+      expect(env.area.data['autoSyncResult:student-a'])
+        .toMatchObject({ result: { ok: true, result: { created: 0, alreadyExists: 1 } } });
+    });
+
+    it('persists a verified cancellation snapshot without deleting Calendar events', async () => {
+      const env = await prepare(true);
+      await env.storage.saveSuccess(response);
+      expect(await env.handler.startAutomatic(1)).toEqual({ granted: true });
+      expect(await env.handler.finishAutomatic(1, { ...response, classes: [] }, null, env.destination.studentFingerprint)).toBe(true);
+      const cached = await env.handler({ type: 'GET_CACHED_SMART_CLASSES' }, popup);
+      expect(cached).toMatchObject({ data: { classes: [] } });
+      expect(env.area.data.syncQueue).toEqual([]);
+      expect(env.fetchMock.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
+    });
+
+    it('does not replace the snapshot when the action context changes before persistence', async () => {
+      const env = await prepare(true);
+      await env.storage.saveSuccess(response);
+      expect(await env.handler.startAutomatic(1)).toEqual({ granted: true });
+      const changed = { ...response, classes: [] };
+      expect(await env.handler.finishAutomatic(1, changed, null, env.destination.studentFingerprint, async () => false)).toBe(false);
+      expect((await env.storage.getData())?.classes).toHaveLength(1);
+      expect(env.writes()).toHaveLength(0);
+    });
+
+    it.each([
+      ['BOOKING', 'POSSIBLE_BOOKING'],
+      ['CANCELLATION', 'CANCELLATION'],
+    ] as const)('runs the shared recovery and existing queue for a correlated %s', async (action, observed) => {
+      const env = await prepare(true);
+      vi.stubGlobal('chrome', { alarms: { create: vi.fn(async () => {}), clear: vi.fn(async () => true) } });
+      const context = { fingerprint: env.destination.studentFingerprint, documentToken: crypto.randomUUID() };
+      if (action === 'CANCELLATION') await env.storage.saveSuccess(response);
+      const updated = action === 'CANCELLATION' ? { ...response, classes: [] } : response;
+      const coordinator = new ScheduleRefreshCoordinator(env.area, chrome.alarms, async (entry, current) => {
+        expect(entry.tabId).toBe(1);
+        if (!await current()) return 'blocked';
+        if (!(await env.handler.startAutomatic(1)).granted) return 'blocked';
+        return await env.handler.finishAutomatic(1, updated, null, context.fingerprint) ? 'success' : 'failed';
+      });
+      const correlation = new SchoolPackActionCorrelation(async () => context, Date.now,
+        (tabId, matched) => coordinator.invalidate(tabId, matched));
+      await correlation.intent(1, { type: 'SCHOOLPACK_ACTION_INTENT', action, timeStamp: Date.now() }, 2, 'iframe-document', context);
+      await correlation.completed({ action: observed, tabId: 1, frameId: 3, timeStamp: Date.now() });
+      vi.setSystemTime(Date.now() + 1001);
+      await coordinator.process();
+      expect(await env.handler({ type: 'GET_CACHED_SMART_CLASSES' }, popup))
+        .toMatchObject({ data: { classes: action === 'BOOKING' ? [expect.objectContaining({ id: item.id })] : [] } });
+      expect(env.area.data.syncQueue).toEqual([]);
+      expect(env.writes()).toHaveLength(action === 'BOOKING' ? 1 : 0);
+      expect(env.fetchMock.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
     });
 
     it('recovers a legacy empty-schedule failure even after the destination is unlinked', async () => {

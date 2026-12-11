@@ -2,7 +2,7 @@
 
 Extensión de Chrome (Manifest V3) que sincroniza las clases de SchoolPack de la academia SMART con Google Calendar.
 
-> **Estado: v0.4.0, candidata de desarrollo.** La validación automatizada local pasó; la validación manual en Chrome, SchoolPack y Google Calendar sigue pendiente y es necesaria antes del cierre/publicación definitiva. Sincroniza automáticamente después de recuperar clases cuando Google y el destino están autorizados, y permite sincronizar manualmente. No realiza consultas periódicas, cancelaciones ni reconciliaciones.
+> **Estado: v0.4.0, candidata de desarrollo.** La validación automatizada local pasó; la validación manual en Chrome, SchoolPack y Google Calendar sigue pendiente y es necesaria antes del cierre/publicación definitiva. Sincroniza automáticamente después de recuperar clases cuando Google y el destino están autorizados, y permite sincronizar manualmente. No realiza consultas periódicas ni elimina eventos cancelados de Calendar.
 
 ## Cómo funciona
 
@@ -39,6 +39,12 @@ Popup ◀──── resultado de sincronización ◀──── Background �
 
 **Mensajes validados:** el background acepta los mensajes del ciclo de vida solo del frame principal (`frameId === 0`) de una pestaña `https://schoolpack.smart.edu.co` de esta extensión, con forma validada; `GET_CACHED_SMART_CLASSES`, `GET_SMART_CLASSES` y `CLEAR_SMART_DATA` solo desde páginas de la propia extensión.
 
+### Actualización tras acciones de SchoolPack
+
+Los clics confiables en los controles de confirmación y cancelación de los iframes identificados se correlacionan con solicitudes completadas en la misma pestaña, con la identidad y el documento principal verificados. La coincidencia no confirma la operación: se consulta el horario real tras una consolidación de 1000 ms. Se reutilizan la inicialización, la consulta XML, la persistencia y la cola existentes. El popup observa la actualización del snapshot; las nuevas clases se sincronizan si el destino está autorizado. Las cancelaciones no eliminan eventos de Google Calendar.
+
+Las invalidaciones verificadas se conservan en almacenamiento local si el contexto no está disponible o el service worker se reinicia. Se espera a que se cierre el modal del usuario o a que exista otra pestaña compatible del mismo estudiante. Las señales ambiguas durante una recuperación permiten una sola verificación adicional y después quedan pendientes. Una solicitud observada sin identidad verificable se conserva separadamente como no verificada: no puede atribuirse de forma segura a un estudiante ni recuperarse automáticamente solo porque aparezca después una sesión. Las correlaciones aún no completadas viven en memoria y pueden perderse si el service worker se reinicia.
+
 ### Almacenamiento local
 
 `StorageService` (`src/services/storage.service.ts`) usa `chrome.storage.local` y no guarda estado propio, así que un service worker reiniciado lee lo mismo:
@@ -50,6 +56,7 @@ Popup ◀──── resultado de sincronización ◀──── Background �
 - `schoolpackHmacKey` y `authorizedSyncDestination`: clave aleatoria de la instalación y autorización local del destino, que contiene el `sub` y una huella HMAC-SHA256 del identificador del estudiante. El documento no se guarda en texto plano ni se envía a Google.
 - `autoSyncResult:<sub>` registra el último resultado automático para la cuenta, sin guardar tokens. Las preferencias anteriores `autoSyncPreference` y `autoSyncEnabled` se eliminan al iniciar el service worker y no bloquean la sincronización.
 - `syncQueue` contiene trabajos con un contexto de vinculación opaco, estado, número de intentos, próximo intento y código de error. No contiene clases, documentos, tokens ni confirmaciones.
+- `schoolpackScheduleInvalidations` y `schoolpackUnverifiedInvalidations` conservan invalidaciones pendientes, sin números de documento ni payloads.
 - Solo se sobrescriben las clases tras una inicialización, consulta y validación correctas (una lista vacía válida sí cuenta). Un error de sesión, inicialización, red o XML **nunca** borra las clases anteriores.
 - El enlace «Borrar datos locales» elimina las clases, el estado de consulta, su asociación con la cuenta y los trabajos pendientes; no elimina calendarios ni eventos.
 
@@ -273,23 +280,24 @@ Los límites de frecuencia transitorios de Google se distinguen de los límites 
 
 ## Build
 
-`npm run build` ejecuta dos compilaciones de Vite con la misma configuración (`vite.config.ts`):
+`npm run build` ejecuta tres compilaciones de Vite con la misma configuración (`vite.config.ts`):
 
 1. Popup (`dist/index.html` + `dist/assets/*`) y service worker (`dist/background.js`, módulo ES).
 2. Content script (`dist/content.js`) como IIFE autocontenido, sin `import`/`export`.
+3. Detector de intenciones en iframes (`dist/action-content.js`) como IIFE independiente.
 
 ## Seguridad y permisos
 
 - Permisos: `storage` (caché y cola local), `identity` (OAuth con Google), `alarms` (recuperación de trabajos), `webRequest` (diagnóstico pasivo de SchoolPack) y `host_permissions` para `https://schoolpack.smart.edu.co/*` y `https://www.googleapis.com/*` (Calendar y UserInfo). No se piden `cookies`, `tabs`, `webRequestBlocking` ni acceso a todos los sitios. Los únicos scopes son `openid` y `calendar.app.created`.
-- El content script solo se inyecta en `https://schoolpack.smart.edu.co/idiomas/*`, solo en el frame principal, y solo responde a mensajes de este background.
+- El content script de horario solo se ejecuta en el frame principal bajo `/idiomas/`; otro script se inyecta únicamente en los iframes de asignación y cancelación identificados.
 - Los mensajes de SchoolPack no admiten URLs: el endpoint es una constante. Los únicos clics automatizados en SchoolPack son sobre el botón Horario y el cierre de ese mismo calendario; la extensión no reserva, cancela ni modifica clases.
-- No se leen cookies ni se almacenan contraseñas; Chrome Identity administra los tokens y su expiración. No se guardan tokens en storage ni se envían al popup o content script, y no se imprimen. Las clases se guardan solo en `chrome.storage.local` (sin `notes` ni XML) y se pueden borrar desde el popup; no se imprimen respuestas XML, no se cargan scripts remotos ni hay consultas periódicas (solo una recuperación por carga de página).
+- No se leen cookies ni se almacenan contraseñas; Chrome Identity administra los tokens y su expiración. No se guardan tokens en storage ni se envían al popup o content script, y no se imprimen. Las clases se guardan solo en `chrome.storage.local` (sin `notes` ni XML) y se pueden borrar desde el popup; no se imprimen respuestas XML, no se cargan scripts remotos ni hay consultas periódicas.
 - Los datos del servidor se muestran con `textContent`; nunca con `innerHTML`.
 
 ## Diagnóstico pasivo de acciones de SchoolPack
 
 El service worker observa únicamente solicitudes POST al endpoint oficial `/idiomas/wv0613.aspx` desde pestañas de SchoolPack. Extrae solo `_EventName` de `GXState`, sin guardar ni registrar el formulario, URL con parámetros o datos privados. `ERFR.0008` se registra como `POSSIBLE_BOOKING`, `E'ELIMINAR'.` como `CANCELLATION` y `ERFR.` como `REFRESH`; son señales observadas, no confirmaciones de una operación exitosa. Un estado HTTP 200 tampoco confirma el resultado de negocio.
 
-La correlación por solicitud vive solo en memoria, durante un máximo de 60 segundos y con un límite de 256 solicitudes; un reinicio del service worker puede perderla. El detector no consulta horarios, no inicia sincronizaciones ni modifica solicitudes.
+La correlación HTTP vive en memoria, durante un máximo de 60 segundos y con un límite de 256 solicitudes; un reinicio puede perderla. El detector no modifica ni bloquea solicitudes. Las intenciones confiables se correlacionan durante 30 segundos con solicitudes terminadas; el mensaje `SCHOOLPACK_ACTION_DETECTED` indica una correlación, no una operación confirmada. Rechazar la confirmación nativa no inicia una recuperación si no se envía la solicitud correspondiente.
 
 Para comprobarlo, compila la extensión, recárgala en `chrome://extensions`, abre «Service worker» en los detalles de la extensión y observa su consola. Con una sesión real de SchoolPack, realiza una asignación o cancelación y busca mensajes `[SchoolPackActionDetector] ... observed` y `Request completed` (con código HTTP y duración). Verifica las señales en Chrome antes de considerarlas definitivas; no compartas capturas que incluyan información privada.

@@ -4,6 +4,14 @@ import { isSmartTabUrl } from '../services/smart-tabs.service';
 type Action = 'POSSIBLE_BOOKING' | 'CANCELLATION' | 'REFRESH';
 type Classification = Action | 'UNKNOWN';
 
+export interface ObservedSchoolPackAction {
+  action: Action;
+  tabId: number;
+  frameId: number;
+  documentId?: string;
+  timeStamp: number;
+}
+
 const ENDPOINT = `${SMART_ORIGIN}/idiomas/wv0613.aspx`;
 const FILTER = { urls: [`${ENDPOINT}*`] };
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -104,6 +112,7 @@ type End = { kind: 'completed'; statusCode: number; timeStamp: number } | { kind
 interface Pending {
   tabId: number;
   frameId: number;
+  documentId?: string;
   action: Action;
   timeStamp: number;
   valid: boolean | undefined;
@@ -115,13 +124,16 @@ export class SchoolPackActionDetector {
   private readonly pending = new Map<string, Pending>();
   private readonly webRequest: typeof chrome.webRequest;
   private readonly tabs: Pick<typeof chrome.tabs, 'get'>;
+  private readonly onCompleted?: (action: ObservedSchoolPackAction) => void;
 
   constructor(
     webRequest: typeof chrome.webRequest,
     tabs: Pick<typeof chrome.tabs, 'get'>,
+    onCompleted?: (action: ObservedSchoolPackAction) => void,
   ) {
     this.webRequest = webRequest;
     this.tabs = tabs;
+    this.onCompleted = onCompleted;
   }
 
   register(): void {
@@ -147,7 +159,7 @@ export class SchoolPackActionDetector {
     const action = classifySchoolPackEvent(event);
     if (action === 'UNKNOWN') return;
 
-    const { requestId, tabId, frameId, timeStamp } = details;
+    const { requestId, tabId, frameId, documentId, timeStamp } = details;
     this.remove(requestId);
     if (this.pending.size >= MAX_PENDING) {
       const oldest = this.pending.keys().next().value;
@@ -156,6 +168,7 @@ export class SchoolPackActionDetector {
     const entry: Pending = {
       tabId,
       frameId,
+      ...(documentId ? { documentId } : {}),
       action,
       timeStamp,
       valid: undefined,
@@ -205,6 +218,8 @@ export class SchoolPackActionDetector {
     if (entry.end.kind === 'completed') {
       const duration = Math.max(0, entry.end.timeStamp - entry.timeStamp);
       console.info('[SchoolPackActionDetector] Request completed', { statusCode: entry.end.statusCode, durationMs: duration });
+      this.onCompleted?.({ action: entry.action, tabId: entry.tabId, frameId: entry.frameId,
+        ...(entry.documentId ? { documentId: entry.documentId } : {}), timeStamp: entry.end.timeStamp });
     } else {
       console.info('[SchoolPackActionDetector] Request failed');
     }

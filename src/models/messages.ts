@@ -35,7 +35,35 @@ export const MESSAGE_GET_GOOGLE_CALENDAR_STATUS = 'GET_GOOGLE_CALENDAR_STATUS';
 export const MESSAGE_GET_LAST_SYNC_RESULT = 'GET_LAST_SYNC_RESULT';
 export const MESSAGE_GET_QUEUE_DIAGNOSTICS = 'GET_QUEUE_DIAGNOSTICS';
 export const MESSAGE_GET_STUDENT_IDENTITY = 'GET_STUDENT_IDENTITY';
+export const MESSAGE_SCHOOLPACK_ACTION_INTENT = 'SCHOOLPACK_ACTION_INTENT';
+export const MESSAGE_SCHOOLPACK_ACTION_CONTEXT = 'SCHOOLPACK_ACTION_CONTEXT';
+export const MESSAGE_SCHOOLPACK_FRAME_CONTEXT = 'SCHOOLPACK_FRAME_CONTEXT';
+export const MESSAGE_SCHOOLPACK_ACTION_REFRESH = 'SCHOOLPACK_ACTION_REFRESH';
+export const MESSAGE_SCHOOLPACK_CONTEXT_READY = 'SCHOOLPACK_CONTEXT_READY';
 export const MESSAGE_UNLINK_ACCOUNTS = 'UNLINK_ACCOUNTS';
+export type SchoolPackAction = 'BOOKING' | 'CANCELLATION';
+export interface SchoolPackActionIntentMessage {
+  type: typeof MESSAGE_SCHOOLPACK_ACTION_INTENT;
+  action: SchoolPackAction;
+  timeStamp: number;
+}
+export interface SchoolPackActionContext {
+  documentToken: string;
+  fingerprint: string;
+}
+
+export function isSchoolPackActionContext(value: unknown): value is SchoolPackActionContext {
+  return typeof value === 'object' && value !== null &&
+    'documentToken' in value && typeof value.documentToken === 'string' &&
+    /^[a-f0-9-]{36}$/.test(value.documentToken) &&
+    'fingerprint' in value && typeof value.fingerprint === 'string' && /^[a-f0-9]{64}$/.test(value.fingerprint);
+}
+
+export function isSchoolPackActionIntentMessage(value: unknown): value is SchoolPackActionIntentMessage {
+  return hasType(value) && value.type === MESSAGE_SCHOOLPACK_ACTION_INTENT &&
+    'action' in value && (value.action === 'BOOKING' || value.action === 'CANCELLATION') &&
+    'timeStamp' in value && typeof value.timeStamp === 'number' && Number.isFinite(value.timeStamp);
+}
 export interface SyncGoogleCalendarMessage {
   type: typeof MESSAGE_SYNC_GOOGLE_CALENDAR;
   confirmCreation: boolean;

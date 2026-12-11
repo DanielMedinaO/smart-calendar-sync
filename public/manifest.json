@@ -25,6 +25,15 @@
       "matches": ["https://schoolpack.smart.edu.co/idiomas/*"],
       "js": ["content.js"],
       "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://schoolpack.smart.edu.co/idiomas/wv0613.aspx*",
+        "https://schoolpack.smart.edu.co/idiomas/wv0614a.aspx*"
+      ],
+      "js": ["action-content.js"],
+      "run_at": "document_idle",
+      "all_frames": true
     }
   ],
   "permissions": [

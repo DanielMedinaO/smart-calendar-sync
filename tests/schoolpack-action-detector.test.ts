@@ -25,7 +25,10 @@ const errorDetails = (overrides: Partial<chrome.webRequest.OnErrorOccurredDetail
   ...responseBase, error: 'synthetic-secret', ...overrides,
 });
 
-function setup(getTab = vi.fn(async (_id: number) => ({ url: 'https://schoolpack.smart.edu.co/idiomas/home.aspx' }))) {
+function setup(
+  getTab = vi.fn(async (_id: number) => ({ url: 'https://schoolpack.smart.edu.co/idiomas/home.aspx' })),
+  onCompleted?: ConstructorParameters<typeof SchoolPackActionDetector>[2],
+) {
   const before = vi.fn((_: (details: chrome.webRequest.OnBeforeRequestDetails) => chrome.webRequest.BlockingResponse | undefined, _filter: chrome.webRequest.RequestFilter, _extra: string[]) => {});
   const completed = vi.fn((_: (details: chrome.webRequest.OnCompletedDetails) => void, _filter: chrome.webRequest.RequestFilter) => {});
   const error = vi.fn((_: (details: chrome.webRequest.OnErrorOccurredDetails) => void, _filter: chrome.webRequest.RequestFilter) => {});
@@ -33,7 +36,7 @@ function setup(getTab = vi.fn(async (_id: number) => ({ url: 'https://schoolpack
     webRequest: { onBeforeRequest: { addListener: before }, onCompleted: { addListener: completed }, onErrorOccurred: { addListener: error } },
     tabs: { get: getTab },
   });
-  new SchoolPackActionDetector(chrome.webRequest, chrome.tabs).register();
+  new SchoolPackActionDetector(chrome.webRequest, chrome.tabs, onCompleted).register();
   return {
     before: before.mock.calls[0]![0],
     completed: completed.mock.calls[0]![0],
@@ -151,6 +154,18 @@ describe('SchoolPackActionDetector', () => {
       ['[SchoolPackActionDetector] Request failed'],
     ]);
     expect(JSON.stringify(vi.mocked(console.info).mock.calls)).not.toContain('synthetic-secret');
+  });
+
+  it('emits completed observations only after validation, not on a network error', async () => {
+    const observed = vi.fn();
+    const api = setup(undefined, observed);
+    api.before(beforeDetails());
+    api.completed(completedDetails());
+    api.before(beforeDetails({ requestId: '2' }));
+    api.error(errorDetails({ requestId: '2' }));
+    await Promise.resolve();
+    expect(observed).toHaveBeenCalledOnce();
+    expect(observed).toHaveBeenCalledWith({ action: 'POSSIBLE_BOOKING', tabId: 7, frameId: 0, timeStamp: 1123 });
   });
 
   it('expires and bounds pending correlations, including after worker restart', async () => {

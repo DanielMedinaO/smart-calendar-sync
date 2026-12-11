@@ -23,7 +23,7 @@ it('registers Chrome Alarms and recovers interrupted work when the worker starts
       onInstalled: { addListener: vi.fn() }, onStartup: { addListener: onStartup },
       onMessage: { addListener: vi.fn() }, sendMessage: vi.fn(async () => {}),
     },
-    storage: { local: area },
+    storage: { local: area, onChanged: { addListener: vi.fn() } },
     alarms: { get: vi.fn(async () => undefined), create, clear: vi.fn(async () => true), onAlarm: { addListener: onAlarm } },
     identity: { getAuthToken: vi.fn(), removeCachedAuthToken: vi.fn(), clearAllCachedAuthTokens: vi.fn() },
     tabs: { query: vi.fn(async () => []), sendMessage: vi.fn() },
