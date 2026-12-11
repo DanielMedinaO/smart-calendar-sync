@@ -7,7 +7,7 @@ import type { StorageArea } from '../services/storage.service';
 import { FETCH_LEASE_MS, StorageService } from '../services/storage.service';
 import { logger } from '../utils/logger';
 import { createBackgroundHandler } from './handlers';
-import { SYNC_QUEUE_ALARM, SYNC_QUEUE_WATCHDOG_ALARM } from '../services/sync-queue.service';
+import { rangeForCancellations, SYNC_QUEUE_ALARM, SYNC_QUEUE_WATCHDOG_ALARM, type CancellationJob } from '../services/sync-queue.service';
 import { SchoolPackActionDetector } from './schoolpack-action-detector';
 import { SchoolPackActionCorrelation } from './schoolpack-action-correlation';
 import { isSchoolPackActionContext, isSchoolPackActionIntentMessage, isSmartClassesResponse, MESSAGE_SCHOOLPACK_ACTION_CONTEXT,
@@ -64,6 +64,7 @@ const handle = createBackgroundHandler({
   getStudentFingerprint: async (tabId) => (await actionContext(tabId))?.fingerprint ?? null,
   isActionRefreshBusy: () => coordinator.busy,
   clearActionInvalidations: () => coordinator.clear(),
+  safeForDeletion: (fingerprint, revision) => coordinator.safeForDeletion(fingerprint, revision),
 });
 
 const queueReady = handle.queue!.recover().catch((error: unknown) => {
@@ -110,7 +111,8 @@ const coordinator = new ScheduleRefreshCoordinator(chrome.storage.local as Stora
     console.info('[SchoolPackActionDetector] SCHEDULE_REFRESH_STARTED');
     let timer: ReturnType<typeof setTimeout> | undefined;
     const response: unknown = await Promise.race([
-      chrome.tabs.sendMessage(fetchTabId, { type: MESSAGE_SCHOOLPACK_ACTION_REFRESH, ...context }, { frameId: 0 }),
+      chrome.tabs.sendMessage(fetchTabId, { type: MESSAGE_SCHOOLPACK_ACTION_REFRESH, ...context,
+        ...(entry.cancellations?.length ? { queryRange: rangeForCancellations(entry.cancellations) } : {}) }, { frameId: 0 }),
       new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), 45_000); }),
     ]).finally(() => clearTimeout(timer));
     if (typeof response !== 'object' || response === null || !('response' in response) ||
@@ -134,7 +136,7 @@ const coordinator = new ScheduleRefreshCoordinator(chrome.storage.local as Stora
     const saved = await handle.finishAutomatic(fetchTabId, response.response, null, context.fingerprint, async () => {
       const live = await actionContext(fetchTabId);
       return live?.fingerprint === context.fingerprint && live.documentToken === context.documentToken;
-    });
+    }, entry.cancellations, entry.revision);
     lease = false;
     if (!saved) {
       logger.error('SCHEDULE_REFRESH codigo=REPORT_OR_QUEUE_FAILED');
@@ -153,12 +155,16 @@ const coordinator = new ScheduleRefreshCoordinator(chrome.storage.local as Stora
   }
 });
 const correlation = new SchoolPackActionCorrelation(actionContext, Date.now, async (tabId, context, target) => {
+  let cancellation: CancellationJob | undefined;
   if (target) {
     try {
       const [destination, data] = await Promise.all([linking.get(), storage.getData()]);
-      if (destination?.studentFingerprint === context.fingerprint && data &&
-          await storage.classesBelongTo(destination.googleSub, data.fetchedAt) &&
-          await matchCancellationTarget(target, data.classes)) {
+      const eventId = destination?.studentFingerprint === context.fingerprint && data &&
+        await storage.classesBelongTo(destination.googleSub, data.fetchedAt)
+        ? await matchCancellationTarget(target, data.classes) : null;
+      const linkContext = destination && eventId ? await linking.context(destination, false) : null;
+      if (eventId && linkContext) {
+        cancellation = { eventId, startMs: target.startMs, context: linkContext };
         logger.info('CANCELLATION_CANDIDATE codigo=UNIQUE_MATCH');
       } else {
         logger.warn('CANCELLATION_CANDIDATE codigo=UNVERIFIED');
@@ -166,9 +172,8 @@ const correlation = new SchoolPackActionCorrelation(actionContext, Date.now, asy
     } catch {
       logger.warn('CANCELLATION_CANDIDATE codigo=VALIDATION_FAILED');
     }
-    logger.warn('CANCELLATION_BLOCKED codigo=RESULT_UNVERIFIED');
   }
-  await coordinator.invalidate(tabId, context);
+  await coordinator.invalidate(tabId, context, false, cancellation);
 }, (tabId, context) => coordinator.ambiguous(tabId, context),
   async (tabId, action, anchor, id) => {
     if (anchor) {
@@ -240,7 +245,12 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
     if (!isSchoolPackActionContext(message) ||
         (message.action === 'BOOKING' && path !== '/idiomas/wv0614a.aspx') ||
         (message.action === 'CANCELLATION' && path !== '/idiomas/wv0613.aspx')) return false;
-    void correlation.intent(sender.tab.id, message, sender.frameId, sender.documentId, message).then(() => sendResponse({ ok: true }), () => {
+    const tabId = sender.tab.id;
+    const frameId = sender.frameId;
+    const documentId = sender.documentId;
+    void coordinator.ambiguous(tabId, message)
+      .then(() => correlation.intent(tabId, message, frameId, documentId, message))
+      .then(() => sendResponse({ ok: true }), () => {
       logger.error('SCHOOLPACK_ACTION_CORRELATION codigo=UNEXPECTED_ERROR');
       sendResponse({ ok: false });
     });

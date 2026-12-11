@@ -261,8 +261,6 @@ function renderCalendar(status: CalendarStatus): void {
   ui.calendarSyncStatus.textContent = queueBusy ? presentation.title + '.' :
     status.error ?? (status.syncing
     ? 'Sincronizando…'
-    : last && presentation.title === 'Cancelaciones no verificadas'
-      ? 'Las clases canceladas no se eliminan automáticamente de Google Calendar.'
     : last && presentation.state === 'ok'
       ? last.noFutureClasses ? 'No hay clases futuras para sincronizar.' :
         `Calendario actualizado. Clases sincronizadas: ${last.created + last.alreadyExists + last.restored}.`
@@ -276,6 +274,7 @@ function renderCalendar(status: CalendarStatus): void {
     if (recent?.nextClass === 'alreadyExists') ui.calendarSyncStatus.textContent += ' La próxima clase ya existía.';
     if (recent?.nextClass === 'restored') ui.calendarSyncStatus.textContent += ' La próxima clase fue restaurada.';
     else if (recent && recent.restored > 0) ui.calendarSyncStatus.textContent += ` ${recent.restored} clases restauradas.`;
+    if (recent?.deleted) ui.calendarSyncStatus.textContent += ` ${recent.deleted} clases eliminadas.`;
   }
 }
 
@@ -324,8 +323,7 @@ async function syncCalendar(confirmCreation = false, confirmDestination = false,
       const { result } = response;
       const succeeded = result.created + result.alreadyExists + result.restored;
       const hasErrors = result.failed > 0 || result.nextClass === 'failed';
-      ui.calendarSyncStatus.dataset.state = hasErrors ? (succeeded ? 'warning' : 'error') :
-        result.calendarId ? 'warning' : 'ok';
+      ui.calendarSyncStatus.dataset.state = hasErrors ? (succeeded ? 'warning' : 'error') : 'ok';
       const next = result.nextClass === 'created' ? 'La próxima clase fue creada.' :
         result.nextClass === 'alreadyExists' ? 'La próxima clase ya existía.' :
           result.nextClass === 'restored' ? 'La próxima clase fue restaurada.' :
@@ -333,7 +331,7 @@ async function syncCalendar(confirmCreation = false, confirmDestination = false,
       const summary = hasErrors ? (succeeded ? 'Sincronización parcial.' : 'No se pudo sincronizar ninguna clase.') :
         result.retryableError ? 'Sincronización pendiente de reintento.' :
           result.noFutureClasses ? 'No hay clases futuras para sincronizar.' : 'Resultado de sincronización recibido.';
-      ui.calendarSyncStatus.textContent = `${summary} ${result.created} creadas, ${result.alreadyExists} existentes, ${result.restored} restauradas, ${result.failed} fallidas, ${result.skipped} omitidas. ${next} ${result.errors[0] ?? ''}${result.calendarId ? ' Las clases canceladas no se eliminan automáticamente de Google Calendar.' : ''}`;
+      ui.calendarSyncStatus.textContent = `${summary} ${result.created} creadas, ${result.alreadyExists} existentes, ${result.restored} restauradas, ${result.deleted ?? 0} eliminadas, ${result.failed} fallidas, ${result.skipped} omitidas. ${next} ${result.errors[0] ?? ''}`;
       const status = await requestCalendarStatus(chrome.runtime);
       calendarState = status;
       ui.calendarName.hidden = status.calendar === null;

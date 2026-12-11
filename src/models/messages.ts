@@ -9,7 +9,7 @@ const DIAGNOSTIC_SYNC_CODES: ReadonlySet<string> = new Set([
   'STUDENT_IDENTITY_UNAVAILABLE', 'STALE_CLASSES', 'SYNC_ERROR', 'EVENT_SYNC_FAILED', 'UNEXPECTED_ERROR',
   'INTERRUPTED', 'SYNC_IN_PROGRESS', 'NO_CLASSES', 'NO_FUTURE_CLASSES', 'REFRESH_FOR_ACCOUNT',
   'INVALID_RESPONSE', 'CALENDAR_NOT_OWNED', 'INVALID_CALENDAR', 'RESTORE_UNVERIFIED',
-  'EVENT_CONFLICT', 'INCOMPLETE_CLASSES',
+  'EVENT_CONFLICT', 'INCOMPLETE_CLASSES', 'CANCELLATION_UNVERIFIED',
 ]);
 
 export function isDiagnosticErrorCode(value: string): boolean {
@@ -105,6 +105,7 @@ export interface GetSmartClassesMessage {
 /** Background -> content script: run the query in the SchoolPack page context. */
 export interface FetchSmartClassesMessage {
   type: typeof MESSAGE_FETCH_SMART_CLASSES;
+  queryRange?: { from: string; to: string };
 }
 
 /**
@@ -185,6 +186,8 @@ export interface SmartClassesSuccess {
   fetchedAt: string;
   /** Events discarded because their dates or duration were invalid. */
   skippedCount: number;
+  queryRange?: { from: string; to: string };
+  cancellationEvidence?: boolean;
 }
 
 export interface SmartClassesFailure {
@@ -248,7 +251,13 @@ export function isGetSmartClassesMessage(value: unknown): value is GetSmartClass
 }
 
 export function isFetchSmartClassesMessage(value: unknown): value is FetchSmartClassesMessage {
-  return hasType(value) && value.type === MESSAGE_FETCH_SMART_CLASSES;
+  return hasType(value) && value.type === MESSAGE_FETCH_SMART_CLASSES &&
+    (!('queryRange' in value) || isQueryRange(value.queryRange));
+}
+
+export function isQueryRange(value: unknown): value is { from: string; to: string } {
+  return isRecord(value) && typeof value.from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.from) &&
+    typeof value.to === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.to) && value.from < value.to;
 }
 
 export function isSmartStatusMessage(value: unknown): value is SmartStatusMessage {
@@ -306,7 +315,9 @@ export function isSmartClassesResponse(value: unknown): value is SmartClassesRes
     return (
       Array.isArray(value.classes) &&
       value.classes.every(isSmartClass) &&
-      typeof value.skippedCount === 'number'
+      typeof value.skippedCount === 'number' &&
+      (value.cancellationEvidence === undefined || typeof value.cancellationEvidence === 'boolean') &&
+      (value.queryRange === undefined || isQueryRange(value.queryRange))
     );
   }
   return (

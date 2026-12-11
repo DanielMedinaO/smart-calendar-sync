@@ -1,5 +1,6 @@
 import { canonicalStorageValue, type StorageArea } from './storage.service';
 import { STORAGE_KEY_SYNC_QUEUE } from '../models/storage.model';
+import { getCurrentMonthRange, type DateRange } from '../utils/date';
 
 export const SYNC_QUEUE_KEY = STORAGE_KEY_SYNC_QUEUE;
 export const SYNC_QUEUE_ALARM = 'sync-queue';
@@ -9,6 +10,29 @@ const BASE_DELAY_MS = 60_000;
 const MAX_DELAY_MS = 6 * 60 * 60_000;
 
 export type SyncJobState = 'pending' | 'processing' | 'retry' | 'blocked' | 'failed';
+export interface CancellationJob {
+  eventId: string;
+  startMs: number;
+  context: string;
+}
+
+export function rangeForCancellations(cancellations: CancellationJob[], now = new Date()): DateRange {
+  const current = getCurrentMonthRange(now);
+  for (const item of cancellations) {
+    const range = getCurrentMonthRange(new Date(item.startMs));
+    if (range.from < current.from) current.from = range.from;
+    if (range.to > current.to) current.to = range.to;
+  }
+  return current;
+}
+
+export function isCancellationJob(value: unknown): value is CancellationJob {
+  if (typeof value !== 'object' || value === null) return false;
+  const item = value as Record<string, unknown>;
+  return typeof item.eventId === 'string' && /^[a-f0-9]{64}$/.test(item.eventId) &&
+    typeof item.startMs === 'number' && Number.isSafeInteger(item.startMs) && Number.isFinite(new Date(item.startMs).getTime()) &&
+    typeof item.context === 'string' && /^[a-f0-9]{64}$/.test(item.context);
+}
 export interface SyncJob {
   id: string;
   context: string | null;
@@ -16,6 +40,7 @@ export interface SyncJob {
   attempts: number;
   nextAttemptAt: number | null;
   errorCode: string | null;
+  cancellations?: CancellationJob[];
 }
 
 export interface QueueOutcome<T> {
@@ -41,7 +66,9 @@ function isJob(value: unknown): value is SyncJob {
     (job.state === 'retry'
       ? typeof job.nextAttemptAt === 'number' && Number.isFinite(job.nextAttemptAt)
       : job.nextAttemptAt === null) &&
-    (job.errorCode === null || (typeof job.errorCode === 'string' && /^[A-Z0-9_]{1,80}$/.test(job.errorCode)));
+    (job.errorCode === null || (typeof job.errorCode === 'string' && /^[A-Z0-9_]{1,80}$/.test(job.errorCode))) &&
+    (job.cancellations === undefined || (Array.isArray(job.cancellations) &&
+      job.cancellations.length <= 128 && job.cancellations.every(isCancellationJob)));
 }
 
 /**
@@ -96,7 +123,7 @@ export class SyncQueueService<T, A> {
     else await this.#alarm.clear(SYNC_QUEUE_ALARM);
   }
 
-  async enqueue(context: string | null, action?: A, priority = 0): Promise<{ id: string; result: T | undefined }> {
+  async enqueue(context: string | null, action?: A, priority = 0, cancellations: CancellationJob[] = []): Promise<{ id: string; result: T | undefined }> {
     const id = await this.#transaction(async () => {
       const jobs = await this.#read();
       // Requests arriving while a job runs must produce one subsequent run.
@@ -108,6 +135,14 @@ export class SyncQueueService<T, A> {
         job.state = 'pending';
         job.nextAttemptAt = null;
         job.errorCode = null;
+      }
+      const retained = jobs.filter((item) => item.context === context && item.id !== job.id &&
+        (item.state === 'blocked' || item.state === 'failed')).flatMap((item) => item.cancellations ?? []);
+      const combined = [...(job.cancellations ?? []), ...retained, ...cancellations];
+      if (combined.length) {
+        job.cancellations = combined.filter((item, index) =>
+          combined.findIndex((other) => other.eventId === item.eventId && other.context === item.context) === index);
+        if (job.cancellations.length > 128) throw new Error('Demasiadas cancelaciones pendientes.');
       }
       // Superseded terminal entries are retained only until a new explicit request.
       const kept = jobs.filter((item) => item.id === job.id || item.context !== context ||

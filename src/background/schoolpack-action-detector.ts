@@ -229,9 +229,11 @@ export class SchoolPackActionDetector {
     if (entry.end.kind === 'completed') {
       const duration = Math.max(0, entry.end.timeStamp - entry.timeStamp);
       console.info('[SchoolPackActionDetector] Request completed', { statusCode: entry.end.statusCode, durationMs: duration });
-      this.onCompleted?.({ action: entry.action, tabId: entry.tabId, frameId: entry.frameId,
-        ...(entry.documentId ? { documentId: entry.documentId } : {}), timeStamp: entry.end.timeStamp,
-        ...(entry.cancellationTarget ? { cancellationTarget: entry.cancellationTarget } : {}) });
+      if (entry.action !== 'CANCELLATION' || (entry.end.statusCode >= 200 && entry.end.statusCode < 300)) {
+        this.onCompleted?.({ action: entry.action, tabId: entry.tabId, frameId: entry.frameId,
+          ...(entry.documentId ? { documentId: entry.documentId } : {}), timeStamp: entry.end.timeStamp,
+          ...(entry.cancellationTarget ? { cancellationTarget: entry.cancellationTarget } : {}) });
+      }
     } else {
       console.info('[SchoolPackActionDetector] Request failed');
     }

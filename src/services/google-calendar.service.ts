@@ -301,6 +301,7 @@ export class GoogleCalendarService {
     if (!record(data) || typeof data.id !== 'string') throw new GoogleCalendarError('INVALID_RESPONSE', 'Google Calendar devolvió un evento inválido.');
     const status = typeof data.status === 'string' ? { status: data.status } : {};
     const metadata = { id: data.id, ...status, ...(typeof data.etag === 'string' && data.etag ? { etag: data.etag } : {}),
+      ...(record(data.start) && typeof data.start.dateTime === 'string' ? { startTime: data.start.dateTime } : {}),
       recurringException: 'recurringEventId' in data || 'originalStartTime' in data || 'recurrence' in data };
     if (!record(data.extendedProperties) || !record(data.extendedProperties.private)) return metadata;
     const properties: Record<string, string> = {};

@@ -201,7 +201,7 @@ export class StorageService {
   /** Replaces the stored classes. Called only after a validated, successful query. */
   saveSuccess(result: SmartClassesSuccess, range?: StoredQueryRange, owner?: string): Promise<void> {
     return this.#serial(async () => {
-      const queryRange = range ?? getCurrentMonthRange(new Date(result.fetchedAt));
+      const queryRange = range ?? result.queryRange ?? getCurrentMonthRange(new Date(result.fetchedAt));
       const data: StoredSmartData = {
         schemaVersion: STORAGE_SCHEMA_VERSION,
         classes: result.classes.map(toStoredClass),

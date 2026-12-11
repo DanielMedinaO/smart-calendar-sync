@@ -1,5 +1,6 @@
 import type { SchoolPackAction, SchoolPackActionContext } from '../models/messages';
 import { canonicalStorageValue, type StorageArea } from '../services/storage.service';
+import { isCancellationJob, type CancellationJob } from '../services/sync-queue.service';
 
 const KEY = 'schoolpackScheduleInvalidations';
 const UNVERIFIED_KEY = 'schoolpackUnverifiedInvalidations';
@@ -17,6 +18,7 @@ export interface ScheduleInvalidation extends SchoolPackActionContext {
   queueSignal: number;
   waitReason: 'none' | 'busy' | 'blocked' | 'failed';
   requiresOriginalDocument: boolean;
+  cancellations?: CancellationJob[];
 }
 
 type RefreshResult = 'success' | 'busy' | 'blocked' | 'failed' | { retryAt: number };
@@ -33,7 +35,9 @@ function isInvalidation(value: unknown): value is ScheduleInvalidation {
     typeof item.signal === 'number' && Number.isSafeInteger(item.signal) && item.signal >= 0 &&
     typeof item.queueSignal === 'number' && Number.isSafeInteger(item.queueSignal) && item.queueSignal >= 0 &&
     (item.waitReason === 'none' || item.waitReason === 'busy' || item.waitReason === 'blocked' || item.waitReason === 'failed') &&
-    typeof item.requiresOriginalDocument === 'boolean';
+    typeof item.requiresOriginalDocument === 'boolean' &&
+    (item.cancellations === undefined || (Array.isArray(item.cancellations) &&
+      item.cancellations.length <= 128 && item.cancellations.every(isCancellationJob)));
 }
 
 export class ScheduleRefreshCoordinator {
@@ -71,7 +75,8 @@ export class ScheduleRefreshCoordinator {
     if (canonicalStorageValue(saved) !== canonicalStorageValue(entries)) throw new Error('Schedule invalidations not persisted');
   }
 
-  async invalidate(tabId: number, context: SchoolPackActionContext, requiresOriginalDocument = false): Promise<void> {
+  async invalidate(tabId: number, context: SchoolPackActionContext, requiresOriginalDocument = false,
+    cancellation?: CancellationJob): Promise<void> {
     await this.transaction(async () => {
       const entries = await this.read();
       const existing = entries.findIndex((entry) => entry.tabId === tabId && entry.fingerprint === context.fingerprint);
@@ -80,6 +85,12 @@ export class ScheduleRefreshCoordinator {
         revision: crypto.randomUUID(), dueAt: Date.now() + DEBOUNCE_MS,
         waiting: false, verification: 0, ambiguous: false, signal: 0, queueSignal: 0,
         waitReason: 'none', requiresOriginalDocument };
+      const cancellations = [...(existing >= 0 ? entries[existing]!.cancellations ?? [] : []), ...(cancellation ? [cancellation] : [])];
+      if (cancellations.length) {
+        entry.cancellations = cancellations.filter((item, index) =>
+          cancellations.findIndex((other) => other.eventId === item.eventId && other.context === item.context) === index);
+        if (entry.cancellations.length > 128) throw new Error('Too many pending cancellations');
+      }
       if (existing < 0) entries.push(entry);
       else entries[existing] = entry;
       await this.write(entries);
@@ -159,6 +170,15 @@ export class ScheduleRefreshCoordinator {
 
   async pendingTabs(): Promise<number[]> {
     return this.transaction(async () => [...new Set((await this.read()).map((entry) => entry.tabId))]);
+  }
+
+  async safeForDeletion(fingerprint: string, revision?: string): Promise<boolean> {
+    return this.transaction(async () => {
+      const unverified = (await this.storage.get(UNVERIFIED_KEY))[UNVERIFIED_KEY];
+      if (unverified !== undefined && (!Array.isArray(unverified) || unverified.length > 0)) return false;
+      return (await this.read()).filter((entry) => entry.fingerprint === fingerprint)
+        .every((entry) => entry.revision === revision && !entry.ambiguous);
+    });
   }
 
   get busy(): boolean {

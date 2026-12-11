@@ -2,7 +2,7 @@ import type { SmartClassesResponse, SmartClassesSuccess } from '../models/messag
 import { SmartError } from '../models/smart-errors';
 import { getCurrentMonthRange, isWithinRange, parseSmartDateTime, type DateRange } from '../utils/date';
 import { SMART_SCHEDULER_URL } from './smart-constants';
-import { parseSmartClasses } from '../utils/xml-parser';
+import { isCancellationEvidence, parseSmartClasses } from '../utils/xml-parser';
 
 export const REQUEST_TIMEOUT_MS = 15_000;
 const TIMESHIFT = '300';
@@ -19,6 +19,7 @@ export interface SmartFetchOptions {
   fetchFn?: typeof fetch;
   now?: () => Date;
   timeoutMs?: number;
+  range?: DateRange;
 }
 
 /** Builds the scheduler URL. The base is a constant; nothing external can change it. */
@@ -130,7 +131,7 @@ export async function fetchSmartClasses(options: SmartFetchOptions = {}): Promis
   const now = options.now ?? (() => new Date());
   const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
 
-  const range = getCurrentMonthRange(now());
+  const range = options.range ?? getCurrentMonthRange(now());
   const body = await requestBody(buildSchedulerUrl(range), fetchFn, timeoutMs);
 
   const text = body.replace(/^\uFEFF/, '');
@@ -149,7 +150,8 @@ export async function fetchSmartClasses(options: SmartFetchOptions = {}): Promis
     return start !== null && isWithinRange(start.epochMs, range);
   });
 
-  return { success: true, classes: inRange, fetchedAt: now().toISOString(), skippedCount };
+  return { success: true, classes: inRange, fetchedAt: now().toISOString(), skippedCount, queryRange: range,
+    cancellationEvidence: skippedCount === 0 && isCancellationEvidence(text) };
 }
 
 /** Like `fetchSmartClasses` but never throws: failures become a typed response. */

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { SYNC_QUEUE_ALARM, SYNC_QUEUE_KEY, SyncQueueService, type QueueOutcome, type SyncJob } from '../src/services/sync-queue.service';
+import { rangeForCancellations, SYNC_QUEUE_ALARM, SYNC_QUEUE_KEY, SyncQueueService, type QueueOutcome, type SyncJob } from '../src/services/sync-queue.service';
 import { createFakeArea } from './fixtures/fake-storage';
 
 const context = 'a'.repeat(64);
@@ -12,6 +12,21 @@ function setup(now = 1_000_000) {
 }
 
 describe('persistent sync queue', () => {
+  it('preserves cancellation targets across worker restarts and covers their month', async () => {
+    const env = setup();
+    const target = { eventId: 'b'.repeat(64), context, startMs: Date.parse('2027-02-20T12:00:00Z') };
+    const queue = new SyncQueueService(env.area, env.alarm,
+      async () => ({ value: 'later', disposition: 'retry' as const, code: 'NETWORK' }), env.now);
+    await queue.enqueue(context, undefined, 0, [target]);
+    const restarted = new SyncQueueService(env.area, env.alarm,
+      async (job) => ({ value: job.cancellations, disposition: 'success' as const }), env.now);
+    expect(env.area.data[SYNC_QUEUE_KEY]).toMatchObject([{ cancellations: [target], state: 'retry' }]);
+    expect(rangeForCancellations([target], new Date('2026-12-07T12:00:00Z')))
+      .toEqual({ from: '2026-12-01', to: '2027-03-01' });
+    env.advance(60_000);
+    await restarted.wake();
+    expect(env.area.data[SYNC_QUEUE_KEY]).toEqual([]);
+  });
   it('reports aggregate diagnostics without job IDs or contexts', async () => {
     const env = setup();
     await env.area.set({ [SYNC_QUEUE_KEY]: [

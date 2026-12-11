@@ -9,6 +9,7 @@ import {
   isFetchSmartClassesMessage,
   isGetStudentIdentityMessage,
   isSmartFetchStartedResponse,
+  isQueryRange,
   type SmartClassesResponse,
   type SmartFetchStartedMessage,
   type SmartStatusMessage,
@@ -67,6 +68,13 @@ if (window.top === window) {
     signal: abort.signal,
     onCloseFailed: () => logger.warn('The SchoolPack schedule could not be closed automatically.'),
   });
+  const fetchRange = (range: { from: string; to: string }) => createFetchHandler({
+    initializer: new SchoolPackInitializer(),
+    fetchClasses: () => fetchSmartClassesResponse({ range }),
+    notify: notifyProgress,
+    signal: abort.signal,
+    onCloseFailed: () => logger.warn('The SchoolPack schedule could not be closed automatically.'),
+  })();
 
   let contextReady = isActionContextReady(document);
   const observer = new MutationObserver(() => {
@@ -88,9 +96,9 @@ if (window.top === window) {
     attributeFilter: ['src', 'style', 'class', 'hidden', 'aria-hidden', 'disabled', 'aria-disabled', 'id', 'value'] });
   abort.signal.addEventListener('abort', () => observer.disconnect(), { once: true });
 
-  async function fetchWithIdentity(): Promise<{ response: SmartClassesResponse; studentDocument: string | null }> {
+  async function fetchWithIdentity(range?: { from: string; to: string }): Promise<{ response: SmartClassesResponse; studentDocument: string | null }> {
     const before = readStudentDocument(document);
-    const response = await handleFetch();
+    const response = await (range ? fetchRange(range) : handleFetch());
     const after = readStudentDocument(document);
     return { response, studentDocument: before !== null && before === after ? before : null };
   }
@@ -143,11 +151,14 @@ if (window.top === window) {
         message.type === MESSAGE_SCHOOLPACK_ACTION_REFRESH &&
         'documentToken' in message && message.documentToken === documentToken &&
         'fingerprint' in message && typeof message.fingerprint === 'string' &&
-        /^[a-f0-9]{64}$/.test(message.fingerprint)) {
+        /^[a-f0-9]{64}$/.test(message.fingerprint) &&
+        (!('queryRange' in message) || isQueryRange(message.queryRange))) {
       const expected = message.fingerprint;
       const currentToken = documentToken;
+      const range = 'queryRange' in message && isQueryRange(message.queryRange) ? message.queryRange : undefined;
       void refreshFromAction(document, expected, currentToken, () => documentToken,
-        (value) => actionLinking.fingerprint(value), handleFetch).then(sendResponse, () => {
+        (value) => actionLinking.fingerprint(value),
+        range ? () => fetchRange(range) : handleFetch).then(sendResponse, () => {
         logger.error('SCHEDULE_REFRESH codigo=UNEXPECTED_ERROR');
         sendResponse(null);
       });
@@ -159,7 +170,7 @@ if (window.top === window) {
     }
     if (!isFetchSmartClassesMessage(message)) return false;
 
-    void fetchWithIdentity().then(sendResponse);
+    void fetchWithIdentity(message.queryRange).then(sendResponse);
     // Asynchronous response: keep the message channel open.
     return true;
   });

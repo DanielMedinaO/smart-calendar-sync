@@ -83,8 +83,8 @@ describe('manual Calendar synchronization in the popup', () => {
     await vi.waitFor(() => expect(document.getElementById('sync-confirmation-text')?.textContent).toContain('calendario secundario'));
     (document.getElementById('confirm-sync') as HTMLButtonElement).click();
     await vi.waitFor(() => expect(document.getElementById('calendar-sync-status')?.textContent).toContain('La próxima clase fue creada.'));
-    expect(document.getElementById('calendar-sync-status')?.textContent).toContain('Las clases canceladas no se eliminan automáticamente');
-    expect(document.getElementById('calendar-sync-status')?.dataset.state).toBe('warning');
+    expect(document.getElementById('calendar-sync-status')?.textContent).toContain('0 eliminadas');
+    expect(document.getElementById('calendar-sync-status')?.dataset.state).toBe('ok');
     expect(nativeConfirm).not.toHaveBeenCalled();
     expect(send.mock.calls.filter(([message]) => message.type === 'SYNC_GOOGLE_CALENDAR')).toHaveLength(3);
   });

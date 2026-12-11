@@ -2,12 +2,13 @@ import type { CalendarAccountState, CalendarStatus, SyncResponse, SyncResult } f
 import type { StoredSmartClass } from '../models/storage.model';
 import type { SmartClassesResponse } from '../models/messages';
 import { mapCalendarEvent } from '../utils/calendar-event.mapper';
-import { getCurrentMonthRange, isWithinRange, parseSmartDateTime } from '../utils/date';
+import { bogotaDayStartMs, getCurrentMonthRange, isWithinRange, parseSmartDateTime } from '../utils/date';
 import { logger } from '../utils/logger';
 import { GoogleAuthError, GoogleAuthService } from './google-auth.service';
 import { AccountLinkingService, type SyncDestination } from './account-linking.service';
 import { GoogleCalendarError, GoogleCalendarService } from './google-calendar.service';
 import { canonicalStorageValue, StorageService } from './storage.service';
+import type { CancellationJob } from './sync-queue.service';
 
 const MAX_AGE_MS = 15 * 60_000;
 const RETRYABLE_CODES = new Set(['NETWORK', 'RATE_LIMIT', 'HTTP_500', 'HTTP_502', 'HTTP_503', 'HTTP_504']);
@@ -16,6 +17,8 @@ export interface SyncFetchResult {
   response: SmartClassesResponse;
   studentFingerprint: string | null;
   verifyStudent: () => Promise<boolean>;
+  verifySnapshot?: () => Promise<boolean>;
+  invalidationRevision?: string;
 }
 
 export class GoogleCalendarSyncService {
@@ -39,6 +42,111 @@ export class GoogleCalendarSyncService {
   get syncing(): boolean { return !!this.#running || !!this.#pendingManual; }
 
   clearPendingDestination(): void { this.#pendingDestination = undefined; this.#pendingLegacy = undefined; }
+
+  async deleteCancelled(fetched: SyncFetchResult, cancellations: CancellationJob[]): Promise<number> {
+    if (!fetched.response.success || !fetched.response.cancellationEvidence || !fetched.response.queryRange ||
+        fetched.response.skippedCount !== 0 || !fetched.studentFingerprint) {
+      throw new GoogleCalendarError('INCOMPLETE_CLASSES', 'No se pudo verificar el horario para la cancelación.');
+    }
+    const response = fetched.response;
+    const range = response.queryRange;
+    const data = await this.#storage.getData();
+    const destination = await this.#linking.get();
+    if (!range || !data || !destination || destination.studentFingerprint !== fetched.studentFingerprint) {
+      throw new GoogleCalendarError('CONTEXT_CHANGED', 'La vinculación o el horario cambiaron.');
+    }
+    const account = await this.#storage.getCalendarAccount(destination.googleSub);
+    if (!account?.calendar) throw new GoogleCalendarError('CONTEXT_CHANGED', 'No hay un calendario vinculado.');
+    const calendarId = account.calendar.id;
+    const context = await this.#linking.context(destination, false);
+    if (!context || cancellations.some((item) => item.context !== context)) {
+      throw new GoogleCalendarError('CONTEXT_CHANGED', 'La vinculación cambió.');
+    }
+    const verify = async (): Promise<void> => {
+      const current = await this.#storage.getData();
+      const latestAccount = await this.#storage.getCalendarAccount(destination.googleSub);
+      const age = Date.now() - Date.parse(response.fetchedAt);
+      if (!await fetched.verifyStudent() || (fetched.verifySnapshot && !await fetched.verifySnapshot()) ||
+          (await this.#auth.getIdentityContext()).sub !== destination.googleSub ||
+          await this.#linking.context(destination, false) !== context || latestAccount?.calendar?.id !== calendarId ||
+          !current || canonicalStorageValue(current) !== canonicalStorageValue(data) ||
+          !await this.#storage.classesBelongTo(destination.googleSub, response.fetchedAt) ||
+          data.fetchedAt !== response.fetchedAt || !Number.isFinite(age) || age < 0 || age > MAX_AGE_MS ||
+          canonicalStorageValue(data.queryRange) !== canonicalStorageValue(range) ||
+          canonicalStorageValue(data.classes) !== canonicalStorageValue(response.classes.map(({ notes: _notes, ...item }) => item))) {
+        throw new GoogleCalendarError('CONTEXT_CHANGED', 'La cuenta o el horario cambiaron durante la cancelación.');
+      }
+    };
+    let deleted = 0;
+    logger.info(`CANCELLATION_VERIFICATION_STARTED candidatas=${cancellations.length}`);
+    for (const entry of data.classes) {
+      const start = parseSmartDateTime(entry.startTime);
+      if (!start) throw new GoogleCalendarError('INCOMPLETE_CLASSES', 'Una clase del horario no se pudo validar.');
+      if (start.epochMs >= Date.now()) {
+        try { await mapCalendarEvent(entry); }
+        catch { throw new GoogleCalendarError('INCOMPLETE_CLASSES', 'Una clase futura no se pudo validar.'); }
+      }
+    }
+    for (const item of cancellations) {
+      await verify();
+      if (item.startMs <= Date.now()) {
+        logger.info('EVENT_DELETE_SKIPPED codigo=PAST_EVENT');
+        continue;
+      }
+      if (item.startMs < bogotaDayStartMs(range.from) || item.startMs >= bogotaDayStartMs(range.to)) {
+        throw new GoogleCalendarError('INCOMPLETE_CLASSES', 'La consulta no cubre la clase cancelada.');
+      }
+      if (data.classes.some((entry) => parseSmartDateTime(entry.startTime)?.epochMs === item.startMs)) {
+        logger.info('EVENT_DELETE_SKIPPED codigo=CLASS_ACTIVE');
+        continue;
+      }
+      const assertMissing = async (): Promise<void> => {
+        await verify();
+        const calendar = await this.#calendar.ensureCalendarExists(destination.googleSub, false);
+        if (calendar.id !== calendarId) throw new GoogleCalendarError('CONTEXT_CHANGED', 'El calendario vinculado cambió.');
+        await verify();
+        try {
+          const current = await this.#calendar.getEvent(destination.googleSub, calendarId, item.eventId);
+          if (current.id !== item.eventId || current.status !== 'cancelled') {
+            throw new GoogleCalendarError('EVENT_CONFLICT', 'El evento reapareció durante la verificación.');
+          }
+        } catch (error) {
+          if (!(error instanceof GoogleCalendarError) || ![404, 410].includes(error.status ?? 0)) throw error;
+        }
+      };
+      for (let attempt = 0; ; attempt++) {
+        let existing;
+        try {
+          existing = await this.#calendar.getEvent(destination.googleSub, calendarId, item.eventId);
+        } catch (error) {
+          if (!(error instanceof GoogleCalendarError) || ![404, 410].includes(error.status ?? 0)) throw error;
+          await assertMissing();
+          break;
+        }
+        if (existing.id !== item.eventId) throw new GoogleCalendarError('EVENT_CONFLICT', 'Google Calendar devolvió otro evento.');
+        if (existing.status === 'cancelled') break;
+        if (!existing.startTime || Date.parse(existing.startTime) !== item.startMs) {
+          throw new GoogleCalendarError('EVENT_CONFLICT', 'El horario del evento cambió.');
+        }
+        await verify();
+        try {
+          logger.info('EVENT_DELETE_STARTED');
+          await this.#calendar.deleteManagedEvent(destination.googleSub, calendarId, existing, context);
+          deleted++;
+          logger.info('EVENT_DELETE_COMPLETED codigo=HTTP_204');
+          break;
+        } catch (error) {
+          if (error instanceof GoogleCalendarError && [404, 410].includes(error.status ?? 0)) {
+            await assertMissing();
+            break;
+          }
+          if (error instanceof GoogleCalendarError && error.status === 412 && attempt === 0) continue;
+          throw error;
+        }
+      }
+    }
+    return deleted;
+  }
 
   async status(): Promise<CalendarStatus> {
     try {
@@ -150,6 +258,12 @@ export class GoogleCalendarSyncService {
       await this.#storage.clearClassOwner();
       throw new GoogleCalendarError('STUDENT_IDENTITY_UNAVAILABLE', 'No se pudo identificar al estudiante. Abre SchoolPack y verifica la sesión antes de sincronizar.');
     }
+    const verifySnapshot = async (): Promise<void> => {
+      if (fetched.verifySnapshot && !await fetched.verifySnapshot()) {
+        throw new GoogleCalendarError('STALE_CLASSES', 'Hay una actualización de SchoolPack pendiente.');
+      }
+    };
+    await verifySnapshot();
     const destination = { googleSub: sub, studentFingerprint: fetched.studentFingerprint };
     const needsAuthorization = !await this.#linking.matches(destination);
     if (automatic && needsAuthorization) {
@@ -191,7 +305,6 @@ export class GoogleCalendarSyncService {
         throw new GoogleCalendarError('CONTEXT_CHANGED', 'Las clases cambiaron durante la sincronización. Vuelve a intentarlo.');
       }
       const account = await this.#storage.getCalendarAccount(sub) ?? blank();
-      if (account.calendar) logger.warn('RECONCILIATION_BLOCKED codigo=SNAPSHOT_COMPLETENESS_UNVERIFIED');
       const result: SyncResult = { created: 0, alreadyExists: 0, restored: 0, failed: 0, skipped: 0,
         syncedAt: new Date().toISOString(), calendarId: account.calendar?.id ?? null,
         nextClass: null, errors: [], noFutureClasses: true };
@@ -257,12 +370,12 @@ export class GoogleCalendarSyncService {
     await verifyDestination();
     progress?.('Preparando calendario...');
     const calendar = await this.#calendar.ensureCalendarExists(sub, confirmCreation);
-    logger.warn('RECONCILIATION_BLOCKED codigo=SNAPSHOT_COMPLETENESS_UNVERIFIED');
     const result: SyncResult = { created: 0, alreadyExists: 0, restored: 0, failed: 0, skipped,
       syncedAt: new Date().toISOString(), calendarId: calendar.id, nextClass: nextInvalid ? 'failed' : null, errors: [] };
     let account = await this.#storage.getCalendarAccount(sub) ?? blank();
     progress?.('Sincronizando eventos...');
     for (const { event, item, isNext } of events) {
+      await verifySnapshot();
       await verifyDestination();
       const current = await this.#storage.getData();
       if (!current || canonicalStorageValue(current) !== canonicalStorageValue(data) ||
@@ -291,10 +404,11 @@ export class GoogleCalendarSyncService {
                 throw new GoogleCalendarError('EVENT_CONFLICT', 'Conflicto de evento: procedencia, fingerprint o estado insuficientes o diferentes; no se modificó.');
               }
               await verifyDestination();
+              await verifySnapshot();
               const latest = await this.#storage.getData();
               const latestAccount = await this.#storage.getCalendarAccount(sub);
               const currentAge = Date.now() - fetchedAtMs;
-              const range = getCurrentMonthRange(new Date(fetchedAtMs));
+              const range = fetched.response.queryRange ?? getCurrentMonthRange(new Date(fetchedAtMs));
               const start = parseSmartDateTime(item.startTime);
               const responseClasses = fetched.response.classes.map(({ notes: _notes, ...rest }) => rest);
               if (!latest || canonicalStorageValue(latest) !== canonicalStorageValue(data) ||

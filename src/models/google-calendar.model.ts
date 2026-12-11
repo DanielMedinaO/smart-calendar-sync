@@ -20,6 +20,7 @@ export interface CalendarEventResource {
   id: string;
   status?: string;
   etag?: string;
+  startTime?: string;
   recurringException: boolean;
   extendedProperties?: { private?: Record<string, string> };
 }
@@ -28,6 +29,7 @@ export interface SyncResult {
   created: number;
   alreadyExists: number;
   restored: number;
+  deleted?: number;
   failed: number;
   skipped: number;
   syncedAt: string;
@@ -67,7 +69,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 export function isSyncResult(value: unknown): value is SyncResult {
   return isRecord(value) && ['created', 'alreadyExists', 'restored', 'failed', 'skipped'].every(
     (key) => typeof value[key] === 'number' && Number.isInteger(value[key]) && Number(value[key]) >= 0,
-  ) && typeof value.syncedAt === 'string' && (typeof value.calendarId === 'string' || value.calendarId === null) &&
+  ) && (value.deleted === undefined || (typeof value.deleted === 'number' && Number.isInteger(value.deleted) && value.deleted >= 0)) &&
+    typeof value.syncedAt === 'string' && (typeof value.calendarId === 'string' || value.calendarId === null) &&
     (value.nextClass === null || value.nextClass === 'created' || value.nextClass === 'alreadyExists' || value.nextClass === 'restored' || value.nextClass === 'failed') &&
     Array.isArray(value.errors) && value.errors.every((error: unknown) => typeof error === 'string') &&
     (value.noFutureClasses === undefined || value.noFutureClasses === true) &&

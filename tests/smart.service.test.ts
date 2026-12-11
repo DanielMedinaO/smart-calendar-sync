@@ -60,6 +60,8 @@ describe('fetchSmartClasses', () => {
     expect(result.success).toBe(true);
     expect(result.classes).toHaveLength(1);
     expect(result.fetchedAt).toBe(NOW.toISOString());
+    expect(result.queryRange).toEqual({ from: '2026-12-01', to: '2027-01-01' });
+    expect(result.cancellationEvidence).toBe(true);
   });
 
   it('rolls the range over from December to January', async () => {

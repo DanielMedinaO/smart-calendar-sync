@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { SmartError } from '../src/models/smart-errors';
-import { parseNotes, parseSmartClasses } from '../src/utils/xml-parser';
+import { isCancellationEvidence, parseNotes, parseSmartClasses } from '../src/utils/xml-parser';
 import {
   EMPTY_XML,
   LOGIN_HTML,
@@ -23,6 +23,13 @@ function codeOf(action: () => unknown): string | undefined {
 }
 
 describe('parseSmartClasses', () => {
+  it('only treats a structurally recognized schedule as evidence of absence', () => {
+    expect(isCancellationEvidence(EMPTY_XML)).toBe(true);
+    expect(isCancellationEvidence(SINGLE_CLASS_XML)).toBe(true);
+    expect(isCancellationEvidence('<data><error>expired</error></data>')).toBe(false);
+    expect(isCancellationEvidence('<unknown/>')).toBe(false);
+    expect(isCancellationEvidence(MALFORMED_XML)).toBe(false);
+  });
   it('parses a single class with every field', () => {
     const { classes, skippedCount } = parseSmartClasses(SINGLE_CLASS_XML);
     expect(skippedCount).toBe(0);

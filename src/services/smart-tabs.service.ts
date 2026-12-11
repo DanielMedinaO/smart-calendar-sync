@@ -94,6 +94,7 @@ export interface SchoolPackFetchResult {
 export async function requestSmartClassesWithContext(
   tabs: TabsApi,
   now: () => Date = () => new Date(),
+  queryRange?: { from: string; to: string },
 ): Promise<SchoolPackFetchResult> {
   const failed = (response: SmartClassesResponse): SchoolPackFetchResult => ({ response, studentDocument: null, tabId: null });
   let candidates: number[];
@@ -113,7 +114,7 @@ export async function requestSmartClassesWithContext(
     try {
       // frameId 0: only the main frame's content script is asked.
       const response = await withTimeout(
-        tabs.sendMessage(tabId, { type: MESSAGE_FETCH_SMART_CLASSES }, { frameId: 0 }),
+        tabs.sendMessage(tabId, { type: MESSAGE_FETCH_SMART_CLASSES, ...(queryRange ? { queryRange } : {}) }, { frameId: 0 }),
         TAB_RESPONSE_TIMEOUT_MS,
       );
       if (typeof response === 'object' && response !== null && 'response' in response &&

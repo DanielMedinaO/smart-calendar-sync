@@ -21,11 +21,11 @@ import type { CachedSmartClassesResponse } from '../models/storage.model';
 import { SMART_ORIGIN } from '../services/smart-constants';
 import { isSmartTabUrl, requestSmartClassesWithContext, requestStudentDocument, type TabsApi } from '../services/smart-tabs.service';
 import { StoragePersistenceError, type StorageArea, type StorageService } from '../services/storage.service';
-import type { GoogleAuthService } from '../services/google-auth.service';
+import { GoogleAuthError, type GoogleAuthService } from '../services/google-auth.service';
 import type { GoogleCalendarSyncService, SyncFetchResult } from '../services/google-calendar-sync.service';
 import type { AccountLinkingService } from '../services/account-linking.service';
 import { GoogleCalendarError } from '../services/google-calendar.service';
-import { SyncQueueService, type QueueAlarm, type QueueOutcome, type SyncJob } from '../services/sync-queue.service';
+import { rangeForCancellations, SyncQueueService, type CancellationJob, type QueueAlarm, type QueueOutcome, type SyncJob } from '../services/sync-queue.service';
 import type { SyncResponse } from '../models/google-calendar.model';
 import { logger } from '../utils/logger';
 
@@ -45,6 +45,7 @@ export interface BackgroundDeps {
   getStudentFingerprint?: (tabId: number) => Promise<string | null>;
   isActionRefreshBusy?: () => boolean;
   clearActionInvalidations?: () => Promise<void>;
+  safeForDeletion?: (fingerprint: string, revision?: string) => Promise<boolean>;
 }
 
 export interface MessageSenderInfo {
@@ -110,7 +111,7 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
     return true;
   }
 
-  function runManualFetch(): Promise<SyncFetchResult> {
+  function runManualFetch(queryRange?: { from: string; to: string }): Promise<SyncFetchResult> {
     manualFetch ??= (async (): Promise<SyncFetchResult> => {
       const noContext = (response: SmartClassesResponse): SyncFetchResult =>
         ({ response, studentFingerprint: null, verifyStudent: async () => false });
@@ -133,7 +134,7 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
         identityError = true;
         logger.warn('No se pudo asociar la consulta de SchoolPack con una cuenta de Google.');
       }
-      const fetched = await requestSmartClassesWithContext(tabs);
+      const fetched = await requestSmartClassesWithContext(tabs, undefined, queryRange);
       const response = fetched.response;
       if (response.success && owner) {
         try {
@@ -188,7 +189,7 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
   const blocked = new Set(['CONFIRM_DESTINATION', 'CONFIRM_CREATION', 'CONFIRM_LEGACY', 'LEGACY_CONFIRMATION_REQUIRED',
     'AUTHORIZATION_REQUIRED', 'AUTHORIZATION_DENIED', 'INSUFFICIENT_SCOPES', 'ACCOUNT_LINK_REQUIRED',
     'ACCOUNT_CHANGED', 'CONTEXT_CHANGED', 'NO_SMART_TAB', 'SESSION_EXPIRED', 'AUTHENTICATION_REQUIRED',
-    'CONTENT_SCRIPT_UNAVAILABLE', 'SMART_PAGE_REQUIRED', 'STUDENT_IDENTITY_UNAVAILABLE', 'STALE_CLASSES']);
+    'CONTENT_SCRIPT_UNAVAILABLE', 'SMART_PAGE_REQUIRED', 'STUDENT_IDENTITY_UNAVAILABLE', 'STALE_CLASSES', 'CANCELLATION_UNVERIFIED']);
   const queue = deps.alarms && deps.calendarSync && deps.linking
     ? new SyncQueueService<SyncResponse, QueueAction>(storageArea(), deps.alarms, executeJob)
     : undefined;
@@ -217,6 +218,12 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
         return fail('CONTEXT_CHANGED', 'La vinculación cambió. Confirma el destino antes de sincronizar.');
       }
     }
+    let latestFetch: SyncFetchResult | undefined;
+    const protectSnapshot = (fetched: SyncFetchResult): SyncFetchResult => ({
+      ...fetched,
+      verifySnapshot: async () => !deps.safeForDeletion || !!fetched.studentFingerprint &&
+        await deps.safeForDeletion(fetched.studentFingerprint, fetched.invalidationRevision),
+    });
     const refresh = async (): Promise<SyncFetchResult> => {
       if (job.context !== null && await currentContext() !== job.context) {
         throw new GoogleCalendarError('CONTEXT_CHANGED', 'La vinculación cambió antes de consultar SchoolPack.');
@@ -230,13 +237,36 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
         }
         if (!fetched.response.success) throw new GoogleCalendarError('SYNC_ERROR', 'No hay clases válidas.');
         await storage.saveClassOwner(destination.googleSub, fetched.response.fetchedAt, fetched.response.classes);
-        return fetched;
+        latestFetch = protectSnapshot(fetched);
+        return latestFetch;
       }
-      return runManualFetch();
+      latestFetch = protectSnapshot(await runManualFetch(job.cancellations?.length ? rangeForCancellations(job.cancellations) : undefined));
+      return latestFetch;
     };
-    const response = action?.kind === 'manual'
+    let response: SyncResponse = action?.kind === 'manual'
       ? await sync.sync(action.confirmCreation, action.confirmDestination, refresh, deps.syncProgress, action.confirmLegacy)
       : await sync.syncAutomatic(refresh);
+    if (response.ok && response.result.failed === 0 && response.result.nextClass !== 'failed' && job.cancellations?.length) {
+      try {
+        if (!latestFetch) throw new GoogleCalendarError('INCOMPLETE_CLASSES', 'No se pudo verificar el horario.');
+        const deleted = await sync.deleteCancelled(latestFetch, job.cancellations);
+        response.result.deleted = deleted;
+        if (destination) {
+          const account = await storage.getCalendarAccount(destination.googleSub);
+          if (account) await storage.saveCalendarAccount(destination.googleSub,
+            { ...account, lastResult: response.result, lastSuccessfulResult: response.result });
+        }
+      } catch (error) {
+        const code = error instanceof GoogleCalendarError
+          ? error.code === 'INCOMPLETE_CLASSES' ? 'CANCELLATION_UNVERIFIED' : error.code
+          : error instanceof GoogleAuthError ? error.status : 'SYNC_ERROR';
+        logger.warn(`CANCELLATION_BLOCKED codigo=${code}`);
+        response = { ok: false, code, message: error instanceof Error ? error.message : 'No se pudo verificar la cancelación.',
+          ...(error instanceof GoogleAuthError && ['NETWORK_ERROR', 'RATE_LIMIT'].includes(error.reason)
+            ? { retryableCode: error.reason === 'NETWORK_ERROR' ? 'NETWORK' : 'RATE_LIMIT' } : {}),
+          ...(error instanceof GoogleCalendarError && error.retryAfterMs !== undefined ? { retryAfterMs: error.retryAfterMs } : {}) };
+      }
+    }
     if (action?.kind !== 'manual' && destination) {
       await storage.saveAutoSyncResult(destination.googleSub, response);
     }
@@ -266,7 +296,7 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
     return { data, fetchState, smartTabOpen };
   }
 
-  async function triggerAutoSync(fetched: SyncFetchResult): Promise<'enqueued' | 'not_applicable' | 'failed'> {
+  async function triggerAutoSync(fetched: SyncFetchResult, cancellations: CancellationJob[] = []): Promise<'enqueued' | 'not_applicable' | 'failed'> {
     if (!deps.calendarSync || !deps.linking || !fetched.response.success || !fetched.studentFingerprint) return 'not_applicable';
     const linking = deps.linking;
     try {
@@ -276,11 +306,15 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
       if (queue) {
         const context = await linking.context(destination, true);
         if (context) {
-          await queue.enqueue(context, { kind: 'automatic', fetched });
+          if (cancellations.some((item) => item.context !== context)) throw new GoogleCalendarError('CONTEXT_CHANGED', 'La vinculación cambió.');
+          await queue.enqueue(context, { kind: 'automatic', fetched }, 0, cancellations);
           logger.info('AUTO_SYNC_ENQUEUED');
           return 'enqueued';
         }
         return 'not_applicable';
+      }
+      if (cancellations.length) {
+        throw new GoogleCalendarError('SYNC_ERROR', 'La cola de cancelaciones no está disponible.');
       }
       const result = await deps.calendarSync.syncAutomatic(async () => {
         if (!await linking.matches(destination)) {
@@ -314,7 +348,8 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
 
   /** Results are accepted only from the tab that holds the fetch lease. */
   async function finishAutomatic(tabId: number, response: SmartClassesResponse, studentDocument: string | null,
-    verifiedFingerprint?: string, verifyContext?: () => Promise<boolean>): Promise<boolean> {
+    verifiedFingerprint?: string, verifyContext?: () => Promise<boolean>, cancellations?: CancellationJob[],
+    invalidationRevision?: string): Promise<boolean> {
     logger.info(`auto_report etapa=recibido exito=${response.success} documento=${studentDocument !== null}`);
     const state = await storage.getFetchState();
     if (state.status !== 'in_progress' || state.tabId !== tabId) {
@@ -371,13 +406,14 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
       }
     }
 
-    let autoSyncFailed = false;
+    let autoSyncFailed = Boolean(cancellations?.length);
     if (saved.success && (studentDocument || verifiedFingerprint) && deps.linking && deps.calendarSync) {
       try {
         const fingerprint = verifiedFingerprint ?? await deps.linking.fingerprint(studentDocument!);
         const linking = deps.linking;
         const syncStatus = await triggerAutoSync({
           response: saved, studentFingerprint: fingerprint,
+          ...(invalidationRevision ? { invalidationRevision } : {}),
           verifyStudent: async () => {
             try {
               if (verifiedFingerprint) {
@@ -391,8 +427,8 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
               return false;
             }
           },
-        });
-        autoSyncFailed = syncStatus === 'failed';
+        }, cancellations);
+        autoSyncFailed = syncStatus === 'failed' || (Boolean(cancellations?.length) && syncStatus !== 'enqueued');
       } catch {
         logger.error('auto_sync exito=false codigo=FINGERPRINT_FAILED');
         autoSyncFailed = true;

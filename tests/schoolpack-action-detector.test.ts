@@ -184,6 +184,15 @@ describe('SchoolPackActionDetector', () => {
     expect(JSON.stringify(vi.mocked(console.info).mock.calls)).not.toContain('INGA1');
   });
 
+  it('does not emit a cancellation when the request fails with an HTTP error', async () => {
+    const observed = vi.fn();
+    const api = setup(undefined, observed);
+    api.before(beforeDetails({ requestBody: form("E'ELIMINAR'.") }));
+    api.completed(completedDetails({ statusCode: 500 }));
+    await Promise.resolve();
+    expect(observed).not.toHaveBeenCalled();
+  });
+
   it('expires and bounds pending correlations, including after worker restart', async () => {
     const api = setup();
     api.before(beforeDetails({ requestId: 'expired' }));

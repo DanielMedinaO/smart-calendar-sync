@@ -638,6 +638,207 @@ describe('Google Calendar sync', () => {
       expect(env.fetchMock.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
     });
 
+    it('deletes only the selected event after a verified empty schedule', async () => {
+      const env = await prepare();
+      const context = (await env.linking.context(env.destination, true))!;
+      const event = await mapCalendarEvent(item);
+      const original = env.fetchMock.getMockImplementation()!;
+      env.fetchMock.mockImplementation(async (url, init) => {
+        if (String(url).includes(`/events/${event.id}`) && init?.method === 'GET') {
+          return json({ ...event, status: 'confirmed', etag: '"v1"',
+            extendedProperties: { private: { ...event.extendedProperties.private, syncContext: context } } });
+        }
+        if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+        return original(url, init);
+      });
+      expect(await env.handler.startAutomatic(1)).toEqual({ granted: true });
+      const empty = { ...response, classes: [], cancellationEvidence: true,
+        queryRange: { from: '2026-12-01', to: '2027-01-01' } };
+      expect(await env.handler.finishAutomatic(1, empty, null, env.destination.studentFingerprint, async () => true,
+        [{ eventId: event.id, startMs: Date.parse(item.startTime), context }])).toBe(true);
+      const deletes = env.fetchMock.mock.calls.filter(([, init]) => init?.method === 'DELETE');
+      expect(deletes).toHaveLength(1);
+      expect(deletes[0]?.[0]).toContain(`/events/${event.id}`);
+      expect(deletes[0]?.[1]?.headers).toMatchObject({ 'If-Match': '"v1"' });
+      expect(env.area.data.syncQueue).toEqual([]);
+      expect(env.area.data['autoSyncResult:student-a']).toMatchObject({ result: { ok: true, result: { deleted: 1 } } });
+    });
+
+    it('keeps the event when the selected class remains active', async () => {
+      const env = await prepare();
+      const context = (await env.linking.context(env.destination, true))!;
+      const event = await mapCalendarEvent(item);
+      expect(await env.handler.startAutomatic(1)).toEqual({ granted: true });
+      const current = { ...response, cancellationEvidence: true, queryRange: { from: '2026-12-01', to: '2027-01-01' } };
+      await env.handler.finishAutomatic(1, current, null, env.destination.studentFingerprint, async () => true,
+        [{ eventId: event.id, startMs: Date.parse(item.startTime), context }]);
+      expect(env.fetchMock.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
+      expect(env.area.data.syncQueue).toEqual([]);
+    });
+
+    it('retains a cancellation when the empty response is ambiguous', async () => {
+      const env = await prepare();
+      const context = (await env.linking.context(env.destination, true))!;
+      const event = await mapCalendarEvent(item);
+      expect(await env.handler.startAutomatic(1)).toEqual({ granted: true });
+      const empty = { ...response, classes: [], cancellationEvidence: false,
+        queryRange: { from: '2026-12-01', to: '2027-01-01' } };
+      await env.handler.finishAutomatic(1, empty, null, env.destination.studentFingerprint, async () => true,
+        [{ eventId: event.id, startMs: Date.parse(item.startTime), context }]);
+      expect(env.fetchMock.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
+      expect(env.area.data.syncQueue).toMatchObject([{ state: 'blocked', errorCode: 'CANCELLATION_UNVERIFIED',
+        cancellations: [{ eventId: event.id }] }]);
+    });
+
+    it('does not acknowledge a cancellation if the authorized destination disappeared', async () => {
+      const env = await prepare();
+      const context = (await env.linking.context(env.destination, true))!;
+      const event = await mapCalendarEvent(item);
+      expect(await env.handler.startAutomatic(1)).toEqual({ granted: true });
+      await env.linking.unlink();
+      const empty = { ...response, classes: [], cancellationEvidence: true,
+        queryRange: { from: '2026-12-01', to: '2027-01-01' } };
+      expect(await env.handler.finishAutomatic(1, empty, null, env.destination.studentFingerprint, async () => true,
+        [{ eventId: event.id, startMs: Date.parse(item.startTime), context }])).toBe(false);
+      expect(env.fetchMock.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
+    });
+
+    it('retains a cancellation when the requested range does not cover it', async () => {
+      const env = await prepare();
+      const context = (await env.linking.context(env.destination, true))!;
+      const event = await mapCalendarEvent(item);
+      expect(await env.handler.startAutomatic(1)).toEqual({ granted: true });
+      const empty = { ...response, classes: [], cancellationEvidence: true,
+        queryRange: { from: '2026-11-01', to: '2026-12-01' } };
+      await env.handler.finishAutomatic(1, empty, null, env.destination.studentFingerprint, async () => true,
+        [{ eventId: event.id, startMs: Date.parse(item.startTime), context }]);
+      expect(env.fetchMock.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
+      expect(env.area.data.syncQueue).toMatchObject([{ state: 'blocked', errorCode: 'CANCELLATION_UNVERIFIED' }]);
+    });
+
+    it('re-reads the event and ETag after a concurrent modification', async () => {
+      const env = await prepare();
+      const context = (await env.linking.context(env.destination, true))!;
+      const event = await mapCalendarEvent(item);
+      const original = env.fetchMock.getMockImplementation()!;
+      let reads = 0;
+      env.fetchMock.mockImplementation(async (url, init) => {
+        if (String(url).includes(`/events/${event.id}`) && init?.method === 'GET') {
+          reads++;
+          return json({ ...event, status: 'confirmed', etag: `"v${reads}"`,
+            extendedProperties: { private: { ...event.extendedProperties.private, syncContext: context } } });
+        }
+        if (init?.method === 'DELETE') return reads === 1 ? json({}, 412) : new Response(null, { status: 204 });
+        return original(url, init);
+      });
+      expect(await env.handler.startAutomatic(1)).toEqual({ granted: true });
+      const empty = { ...response, classes: [], cancellationEvidence: true,
+        queryRange: { from: '2026-12-01', to: '2027-01-01' } };
+      await env.handler.finishAutomatic(1, empty, null, env.destination.studentFingerprint, async () => true,
+        [{ eventId: event.id, startMs: Date.parse(item.startTime), context }]);
+      const deletes = env.fetchMock.mock.calls.filter(([, init]) => init?.method === 'DELETE');
+      expect(deletes.map(([, init]) => (init?.headers as Record<string, string>)['If-Match'])).toEqual(['"v1"', '"v2"']);
+    });
+
+    it('never deletes an event from another link', async () => {
+      const env = await prepare();
+      const context = (await env.linking.context(env.destination, true))!;
+      const event = await mapCalendarEvent(item);
+      const original = env.fetchMock.getMockImplementation()!;
+      env.fetchMock.mockImplementation(async (url, init) => {
+        if (String(url).includes(`/events/${event.id}`) && init?.method === 'GET') {
+          return json({ ...event, status: 'confirmed', etag: '"v1"',
+            extendedProperties: { private: { ...event.extendedProperties.private, syncContext: 'b'.repeat(64) } } });
+        }
+        return original(url, init);
+      });
+      expect(await env.handler.startAutomatic(1)).toEqual({ granted: true });
+      const empty = { ...response, classes: [], cancellationEvidence: true,
+        queryRange: { from: '2026-12-01', to: '2027-01-01' } };
+      await env.handler.finishAutomatic(1, empty, null, env.destination.studentFingerprint, async () => true,
+        [{ eventId: event.id, startMs: Date.parse(item.startTime), context }]);
+      expect(env.fetchMock.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
+      expect(env.area.data.syncQueue).toMatchObject([{ state: 'failed', errorCode: 'EVENT_CONFLICT' }]);
+    });
+
+    it('stops if a new schedule invalidation occurs after event lookup', async () => {
+      const env = await prepare();
+      const context = (await env.linking.context(env.destination, true))!;
+      const event = await mapCalendarEvent(item);
+      const original = env.fetchMock.getMockImplementation()!;
+      let valid = true;
+      env.fetchMock.mockImplementation(async (url, init) => {
+        if (String(url).includes(`/events/${event.id}`) && init?.method === 'GET') {
+          valid = false;
+          return json({ ...event, status: 'confirmed', etag: '"v1"',
+            extendedProperties: { private: { ...event.extendedProperties.private, syncContext: context } } });
+        }
+        return original(url, init);
+      });
+      expect(await env.handler.startAutomatic(1)).toEqual({ granted: true });
+      const empty = { ...response, classes: [], cancellationEvidence: true,
+        queryRange: { from: '2026-12-01', to: '2027-01-01' } };
+      await env.handler.finishAutomatic(1, empty, null, env.destination.studentFingerprint, async () => valid,
+        [{ eventId: event.id, startMs: Date.parse(item.startTime), context }]);
+      expect(env.fetchMock.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
+      expect(env.area.data.syncQueue).toMatchObject([{ state: 'blocked', errorCode: 'CONTEXT_CHANGED' }]);
+    });
+
+    it('stops before deletion if the Google account changes after event lookup', async () => {
+      const env = await prepare();
+      const context = (await env.linking.context(env.destination, true))!;
+      const event = await mapCalendarEvent(item);
+      const original = env.fetchMock.getMockImplementation()!;
+      env.fetchMock.mockImplementation(async (url, init) => {
+        if (String(url).includes(`/events/${event.id}`) && init?.method === 'GET') {
+          env.setSub('different-account');
+          return json({ ...event, status: 'confirmed', etag: '"v1"',
+            extendedProperties: { private: { ...event.extendedProperties.private, syncContext: context } } });
+        }
+        return original(url, init);
+      });
+      expect(await env.handler.startAutomatic(1)).toEqual({ granted: true });
+      const empty = { ...response, classes: [], cancellationEvidence: true,
+        queryRange: { from: '2026-12-01', to: '2027-01-01' } };
+      await env.handler.finishAutomatic(1, empty, null, env.destination.studentFingerprint, async () => true,
+        [{ eventId: event.id, startMs: Date.parse(item.startTime), context }]);
+      expect(env.fetchMock.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
+      expect(env.area.data.syncQueue).toMatchObject([{ state: 'blocked', errorCode: 'CONTEXT_CHANGED' }]);
+    });
+
+    it('retries a transient DELETE after a worker restart with a fresh schedule', async () => {
+      const env = await prepare();
+      const context = (await env.linking.context(env.destination, true))!;
+      const event = await mapCalendarEvent(item);
+      const original = env.fetchMock.getMockImplementation()!;
+      let attempts = 0;
+      env.fetchMock.mockImplementation(async (url, init) => {
+        if (String(url).includes(`/events/${event.id}`) && init?.method === 'GET') {
+          return json({ ...event, status: 'confirmed', etag: '"v1"',
+            extendedProperties: { private: { ...event.extendedProperties.private, syncContext: context } } });
+        }
+        if (init?.method === 'DELETE') {
+          attempts++;
+          return attempts === 1 ? json({}, 503) : new Response(null, { status: 204 });
+        }
+        return original(url, init);
+      });
+      const empty = { ...response, classes: [], cancellationEvidence: true,
+        queryRange: { from: '2026-12-01', to: '2027-01-01' } };
+      expect(await env.handler.startAutomatic(1)).toEqual({ granted: true });
+      await env.handler.finishAutomatic(1, empty, null, env.destination.studentFingerprint, async () => true,
+        [{ eventId: event.id, startMs: Date.parse(item.startTime), context }]);
+      expect(env.area.data.syncQueue).toMatchObject([{ state: 'retry', cancellations: [{ eventId: event.id }] }]);
+      vi.setSystemTime(Date.now() + 60_001);
+      env.sendMessage.mockImplementation(async (_id, message) => message.type === 'GET_STUDENT_IDENTITY'
+        ? { studentDocument: 'STUDENT123' }
+        : { response: { ...empty, fetchedAt: new Date().toISOString() }, studentDocument: 'STUDENT123' });
+      const restarted = env.buildHandler();
+      await restarted.handler.queue!.wake();
+      expect(attempts).toBe(2);
+      expect(env.area.data.syncQueue).toEqual([]);
+    });
+
     it('does not replace the snapshot when the action context changes before persistence', async () => {
       const env = await prepare(true);
       await env.storage.saveSuccess(response);

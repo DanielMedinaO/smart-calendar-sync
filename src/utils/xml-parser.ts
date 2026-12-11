@@ -14,6 +14,15 @@ export interface ParsedSmartClasses {
   skippedCount: number;
 }
 
+export function isCancellationEvidence(xml: string): boolean {
+  const document = new DOMParser().parseFromString(xml, 'application/xml');
+  const root = document.documentElement;
+  return document.getElementsByTagName('parsererror').length === 0 &&
+    root.localName.toLowerCase() === 'data' &&
+    Array.from(root.children).every((child) => child.localName.toLowerCase() === 'event') &&
+    Array.from(root.childNodes).every((node) => node.nodeType !== 3 || !(node.textContent ?? '').trim());
+}
+
 /** Text of the first direct child whose tag name matches `name`, ignoring case. */
 function childText(parent: Element, name: string): string {
   const wanted = name.toLowerCase();
