@@ -250,12 +250,18 @@ export function createBackgroundHandler(deps: BackgroundDeps) {
       const code = response.ok ? 'EVENT_SYNC_FAILED' : response.code;
       logger.warn(`CANCELLATION_BLOCKED codigo=${/^[A-Z0-9_]{1,80}$/.test(code) ? code : 'SYNC_ERROR'}`);
     }
-    if (response.ok && response.result.failed === 0 && response.result.nextClass !== 'failed' && job.cancellations?.length) {
+    if (response.ok && response.result.failed === 0 && response.result.nextClass !== 'failed' && (job.cancellations?.length || latestFetch)) {
       try {
         if (!latestFetch) throw new GoogleCalendarError('INCOMPLETE_CLASSES', 'No se pudo verificar el horario.');
-        const deleted = await sync.deleteCancelled(latestFetch, job.cancellations);
-        response.result.deleted = deleted;
-        if (destination) {
+        let deleted = job.cancellations?.length ? await sync.deleteCancelled(latestFetch, job.cancellations) : 0;
+        try { deleted += await sync.reconcileOrphans(latestFetch); }
+        catch (error) {
+          // Reconciliation is best effort: creations already succeeded and the next sync retries it.
+          const code = error instanceof GoogleCalendarError ? error.code : error instanceof GoogleAuthError ? error.status : 'SYNC_ERROR';
+          logger.warn(`RECONCILIATION_BLOCKED codigo=${/^[A-Za-z0-9_]{1,80}$/.test(String(code)) ? code : 'SYNC_ERROR'}`);
+        }
+        if (deleted > 0 || job.cancellations?.length) response.result.deleted = deleted;
+        if (destination && (deleted > 0 || job.cancellations?.length)) {
           const account = await storage.getCalendarAccount(destination.googleSub);
           if (account) await storage.saveCalendarAccount(destination.googleSub,
             { ...account, lastResult: response.result, lastSuccessfulResult: response.result });

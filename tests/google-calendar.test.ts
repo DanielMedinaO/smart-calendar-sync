@@ -664,6 +664,32 @@ describe('Google Calendar sync', () => {
       expect(env.area.data['autoSyncResult:student-a']).toMatchObject({ result: { ok: true, result: { deleted: 1 } } });
     });
 
+    it('reconciles orphaned managed events on a verified sync without touching other events', async () => {
+      const env = await prepare();
+      const context = (await env.linking.context(env.destination, true))!;
+      const active = await mapCalendarEvent(item);
+      const orphan = await mapCalendarEvent({ ...item, startTime: '2026-12-08T18:00:00-05:00', endTime: '2026-12-08T19:30:00-05:00' });
+      const foreign = await mapCalendarEvent({ ...item, startTime: '2026-12-09T18:00:00-05:00', endTime: '2026-12-09T19:30:00-05:00' });
+      const withContext = (event: typeof orphan, value: string, etag: string) => ({ ...event, status: 'confirmed', etag,
+        extendedProperties: { private: { ...event.extendedProperties.private, syncContext: value } } });
+      const original = env.fetchMock.getMockImplementation()!;
+      env.fetchMock.mockImplementation(async (url, init) => {
+        if (String(url).includes('/events?') && String(url).includes('privateExtendedProperty') && init?.method === 'GET') {
+          return json({ items: [withContext(active, context, '"a"'), withContext(orphan, context, '"o"'),
+            withContext(foreign, 'f'.repeat(64), '"f"'), { id: 'personal', status: 'confirmed', start: { dateTime: '2026-12-10T18:00:00-05:00' } }] });
+        }
+        if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+        return original(url, init);
+      });
+      expect(await env.handler.startAutomatic(1)).toEqual({ granted: true });
+      const current = { ...response, cancellationEvidence: true, queryRange: { from: '2026-12-01', to: '2027-01-01' } };
+      await env.handler.finishAutomatic(1, current, null, env.destination.studentFingerprint, async () => true);
+      const deletes = env.fetchMock.mock.calls.filter(([, init]) => init?.method === 'DELETE');
+      expect(deletes).toHaveLength(1);
+      expect(deletes[0]?.[0]).toContain(`/events/${orphan.id}`);
+      expect(deletes[0]?.[1]?.headers).toMatchObject({ 'If-Match': '"o"' });
+    });
+
     it('keeps the event when the selected class remains active', async () => {
       const env = await prepare();
       const context = (await env.linking.context(env.destination, true))!;

@@ -309,6 +309,23 @@ export class GoogleCalendarService {
     return { ...metadata, extendedProperties: { private: properties } };
   }
 
+  /** Lists every page of the extension's own events starting inside [from, to); any failure rejects so callers never act on partial data. */
+  async listManagedEvents(sub: string, calendarId: string, from: Date, to: Date): Promise<CalendarEventResource[]> {
+    this.#assertSecondary(calendarId);
+    const events: CalendarEventResource[] = [];
+    let token: string | undefined;
+    do {
+      const params = new URLSearchParams({ privateExtendedProperty: 'managedBy=smart-calendar-sync',
+        timeMin: from.toISOString(), timeMax: to.toISOString(), maxResults: '250', showDeleted: 'false' });
+      if (token) params.set('pageToken', token);
+      const data = await this.#request('LIST_EVENTS', sub, `/calendars/${encodeURIComponent(calendarId)}/events?${params}`, 'GET', undefined, true);
+      if (!record(data) || !Array.isArray(data.items)) throw new GoogleCalendarError('INVALID_RESPONSE', 'Google Calendar devolvió una lista inválida.');
+      events.push(...data.items.map((item: unknown) => this.#event(item)));
+      token = typeof data.nextPageToken === 'string' ? data.nextPageToken : undefined;
+    } while (token);
+    return events;
+  }
+
   async listEvents(sub: string, calendarId: string): Promise<CalendarEventResource[]> {
     this.#assertSecondary(calendarId);
     const events: CalendarEventResource[] = [];

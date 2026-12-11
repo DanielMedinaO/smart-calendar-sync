@@ -43,7 +43,7 @@ export class GoogleCalendarSyncService {
 
   clearPendingDestination(): void { this.#pendingDestination = undefined; this.#pendingLegacy = undefined; }
 
-  async deleteCancelled(fetched: SyncFetchResult, cancellations: CancellationJob[]): Promise<number> {
+  async #deletionScope(fetched: SyncFetchResult, cancellations: CancellationJob[]) {
     if (!fetched.response.success || !fetched.response.cancellationEvidence || !fetched.response.queryRange ||
         fetched.response.skippedCount !== 0 || !fetched.studentFingerprint) {
       const code = !fetched.response.success ? 'FETCH_FAILED'
@@ -82,6 +82,11 @@ export class GoogleCalendarSyncService {
         throw new GoogleCalendarError('CONTEXT_CHANGED', 'La cuenta o el horario cambiaron durante la cancelación.');
       }
     };
+    return { response, range, data, destination, calendarId, context, verify };
+  }
+
+  async deleteCancelled(fetched: SyncFetchResult, cancellations: CancellationJob[]): Promise<number> {
+    const { response: _response, range, data, destination, calendarId, context, verify } = await this.#deletionScope(fetched, cancellations);
     let deleted = 0;
     logger.info(`CANCELLATION_VERIFICATION_STARTED candidatas=${cancellations.length}`);
     for (const entry of data.classes) {
@@ -154,6 +159,58 @@ export class GoogleCalendarSyncService {
         }
       }
     }
+    return deleted;
+  }
+
+  /** Deletes managed future events inside the queried range whose reservation is absent from the verified SchoolPack snapshot. */
+  async reconcileOrphans(fetched: SyncFetchResult): Promise<number> {
+    const { range, data, destination, calendarId, context, verify } = await this.#deletionScope(fetched, []);
+    for (const entry of data.classes) {
+      if (!parseSmartDateTime(entry.startTime)) throw new GoogleCalendarError('INCOMPLETE_CLASSES', 'Una clase del horario no se pudo validar.');
+    }
+    const active = new Set<string>();
+    for (const entry of data.classes) {
+      try { active.add((await mapCalendarEvent(entry)).id); }
+      catch { throw new GoogleCalendarError('INCOMPLETE_CLASSES', 'Una clase del horario no se pudo validar.'); }
+    }
+    logger.info('RECONCILIATION_STARTED');
+    await verify();
+    const from = new Date(Math.max(Date.now(), bogotaDayStartMs(range.from)));
+    const to = new Date(bogotaDayStartMs(range.to));
+    if (from >= to) return 0;
+    const listed = await this.#calendar.listManagedEvents(destination.googleSub, calendarId, from, to);
+    const orphans = listed.filter((event) => event.status === 'confirmed' && !event.recurringException && event.id &&
+      !active.has(event.id) && event.extendedProperties?.private?.syncContext === context && event.extendedProperties.private.fingerprint === event.id && event.startTime && Date.parse(event.startTime) > Date.now() &&
+      Date.parse(event.startTime) >= from.getTime() && Date.parse(event.startTime) < to.getTime());
+    logger.info(`RECONCILIATION_PLAN_CREATED listados=${listed.length} huerfanos=${orphans.length}`);
+    let deleted = 0;
+    for (const orphan of orphans) {
+      for (let attempt = 0; ; attempt++) {
+        await verify();
+        let existing = orphan;
+        if (attempt > 0) {
+          try { existing = await this.#calendar.getEvent(destination.googleSub, calendarId, orphan.id); }
+          catch (error) {
+            if (error instanceof GoogleCalendarError && [404, 410].includes(error.status ?? 0)) break;
+            throw error;
+          }
+          if (existing.status === 'cancelled') break;
+          if (existing.startTime !== orphan.startTime) { logger.info('EVENT_DELETE_SKIPPED codigo=EVENT_CHANGED'); break; }
+        }
+        try {
+          logger.info('EVENT_DELETE_STARTED');
+          await this.#calendar.deleteManagedEvent(destination.googleSub, calendarId, existing, context);
+          deleted++;
+          logger.info('EVENT_DELETE_COMPLETED codigo=HTTP_204');
+          break;
+        } catch (error) {
+          if (error instanceof GoogleCalendarError && [404, 410].includes(error.status ?? 0)) break;
+          if (error instanceof GoogleCalendarError && error.status === 412 && attempt === 0) continue;
+          throw error;
+        }
+      }
+    }
+    logger.info(`RECONCILIATION_COMPLETED eliminadas=${deleted}`);
     return deleted;
   }
 
