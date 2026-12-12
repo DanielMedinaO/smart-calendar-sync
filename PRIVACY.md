@@ -16,3 +16,7 @@ Smart Calendar Sync consulta el horario de la sesión activa de SMART SchoolPack
 La caché se reemplaza en consultas exitosas y se puede borrar desde Configuración. **Borrar datos locales** elimina el horario y su asociación, el estado de consulta y los trabajos pendientes. **Desvincular destino** elimina la vinculación activa. **Desconectar Google** desactiva el acceso desde la extensión y limpia la caché de Chrome Identity. La desinstalación elimina el almacenamiento restante de la extensión del perfil. Los calendarios y eventos ya creados permanecen en Google Calendar hasta que se borren allí. El acceso concedido se puede revocar desde [las conexiones de tu cuenta de Google](https://myaccount.google.com/connections).
 
 El uso de la información recibida de las API de Google cumple la Política de Datos de Usuario de Chrome Web Store y la Política de Datos de Usuario de los Servicios de API de Google, incluidos sus requisitos de Uso Limitado. [Políticas de Chrome Web Store](https://developer.chrome.com/docs/webstore/program-policies/policies), [política de las API de Google](https://developers.google.com/terms/api-services-user-data-policy).
+
+## Contacto y publicación
+
+El contacto del responsable para solicitudes de privacidad está pendiente de confirmación. La [versión web de esta política](docs/privacy.html) detalla las acciones observadas en SchoolPack, los permisos OAuth y los controles de borrado. Antes de enviar la ficha, confirma que las declaraciones del panel de Chrome Web Store coincidan con esa versión y con el paquete que se publicará.

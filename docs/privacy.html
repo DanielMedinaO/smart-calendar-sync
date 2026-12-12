@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#100f10">
+  <meta name="description" content="Smart Calendar Sync consulta el horario de tu sesión activa de SchoolPack y sincroniza las clases con el calendario secundario que autorizas.">
+  <title>Política de privacidad | Smart Calendar Sync</title>
+  <link rel="icon" type="image/png" href="assets/icon-128.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip" href="#contenido">Saltar al contenido</a>
+  <header class="site-header">
+    <div class="shell header-inner">
+      <a class="brand" href="index.html">
+        <img src="assets/icon-128.png" alt="" width="36" height="36">
+        <span>Smart Calendar Sync</span>
+      </a>
+      <nav class="navigation" aria-label="Navegación principal"><a href="index.html">Inicio</a><a href="privacy.html" aria-current="page">Privacidad</a><a href="terms.html">Términos</a><a href="support.html">Soporte</a></nav>
+    </div>
+  </header>
+  <main id="contenido" class="shell">
+    <article class="prose">
+      <h1>Política de privacidad</h1>
+      <p class="intro">Smart Calendar Sync consulta el horario de tu sesión activa de SchoolPack y sincroniza las clases con el calendario secundario que autorizas.</p>
+      <section>
+        <h2>Datos de SchoolPack y actividad</h2>
+        <p>La extensión usa la sesión que Chrome ya mantiene en SchoolPack para consultar el horario por HTTPS. Lee fechas, nivel, número de clase, grupo, sede y salón cuando están disponibles. No recopila contraseñas ni lee las cookies de sesión.</p>
+        <p>Lee temporalmente el campo «Documento» del estudiante para generar una huella HMAC con una clave local. La huella ayuda a comprobar que el horario corresponde al destino autorizado. El número de documento se usa en memoria y nunca se guarda en el almacenamiento local ni se envía a Google.</p>
+        <p>Para actualizar el horario tras una reserva o cancelación, la extensión detecta clics en los controles correspondientes y observa solicitudes de SchoolPack a un endpoint específico. Usa el tipo de acción y, cuando hace falta, datos mínimos de la reserva para volver a consultar el horario y verificar el cambio. El formulario completo queda fuera del almacenamiento. La observación se limita al flujo de SchoolPack descrito aquí.</p>
+      </section>
+
+      <section>
+        <h2>Autorización de Google y transferencia</h2>
+        <p>Al pulsar <strong>Conectar con Google</strong>, Chrome Identity gestiona OAuth y mantiene su caché de tokens. La extensión solicita <code>openid</code> para verificar el identificador de la cuenta con Google UserInfo y <code>calendar.app.created</code> para gestionar los calendarios que crea. La extensión no solicita el correo electrónico ni el perfil y no guarda tokens en su propio almacenamiento.</p>
+        <p>Después de que autorices el destino, la extensión envía por HTTPS a Google Calendar las fechas y los detalles de clase indicados arriba, junto con los recordatorios y metadatos técnicos para reconocer los eventos sincronizados. Usa los datos que recibe de Google para comprobar la cuenta y gestionar las clases del calendario creado por la extensión. La extensión funciona sin servidor propio, publicidad ni analítica. No vende datos ni los usa para publicidad.</p>
+      </section>
+
+      <section>
+        <h2>Almacenamiento y conservación</h2>
+        <p>La extensión usa el almacenamiento local del perfil de Chrome. Guarda el último horario válido sin enlaces a clases ni la respuesta original de SchoolPack, la huella y la clave local, identificadores de cuenta y calendario, el estado de autorización y vinculación, y datos operativos para diagnósticos y reintentos.</p>
+        <p>Una consulta exitosa reemplaza el horario guardado. Hasta entonces, el último horario puede seguir visible aunque SchoolPack esté cerrado. La correlación inicial de acciones se mantiene brevemente en memoria. Las verificaciones pendientes y los datos mínimos de reintento pueden persistir entre reinicios.</p>
+        <ul>
+          <li><strong>Borrar datos locales</strong> elimina el horario, su asociación con la cuenta, el estado de consulta y las verificaciones pendientes, y cancela los trabajos de sincronización en espera.</li>
+          <li><strong>Desvincular destino</strong> elimina la vinculación activa. <strong>Desconectar Google</strong> desactiva el acceso desde la extensión y solicita limpiar la caché de Chrome Identity.</li>
+          <li>Al desinstalar la extensión se elimina su almacenamiento restante del perfil. Para revocar el permiso OAuth, abre las <a href="https://myaccount.google.com/connections">conexiones de tu cuenta de Google</a>.</li>
+          <li>Estas acciones no borran los eventos ni el calendario ya creados. Puedes eliminarlos directamente en Google Calendar.</li>
+        </ul>
+      </section>
+
+      <section>
+        <h2>Uso limitado de datos de Google</h2>
+        <p>El uso de la información recibida de las API de Google se ajusta a la Política de Datos de Usuario de Chrome Web Store y a la Política de Datos de Usuario de los Servicios de API de Google, incluidos los requisitos de Uso Limitado aplicables.</p>
+        <ul class="policy-links">
+          <li><a href="https://developer.chrome.com/docs/webstore/program-policies/limited-use">Requisitos de Uso Limitado de Chrome Web Store</a></li>
+          <li><a href="https://developers.google.com/terms/api-services-user-data-policy">Política de Datos de Usuario de los Servicios de API de Google</a></li>
+        </ul>
+      </section>
+
+      <section>
+        <h2>Este sitio y contacto</h2>
+        <p>Este sitio estático no incorpora analítica, cookies publicitarias ni rastreadores.</p>
+        <p>El contacto del responsable para consultas de privacidad está pendiente de confirmación. La <a href="support.html">página de soporte</a> describe cómo gestionar tus datos desde Chrome y Google.</p>
+      </section>
+    </article>
+  </main>
+  <footer class="site-footer">
+    <div class="shell footer-inner">
+      <p>Smart Calendar Sync es un proyecto independiente, sin afiliación con SMART, SchoolPack ni Google.</p>
+      <nav class="navigation" aria-label="Información del proyecto"><a href="privacy.html" aria-current="page">Privacidad</a><a href="terms.html">Términos</a><a href="support.html">Soporte</a></nav>
+    </div>
+  </footer>
+</body>
+</html>

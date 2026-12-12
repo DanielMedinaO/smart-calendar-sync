@@ -322,3 +322,13 @@ Tras cada sincronización válida (al entrar al home o manual), la extensión co
 5. Confirma audiencia, marca, dominios y verificación aplicable en Google Auth Platform. Repite la prueba con un usuario externo a la lista de Testing. Registra el ZIP final, su SHA-256 y el resultado de las pruebas.
 
 Referencias oficiales [publicación](https://developer.chrome.com/docs/webstore/publish), [declaraciones de privacidad](https://developer.chrome.com/docs/webstore/cws-dashboard-privacy), [verificación OAuth](https://support.google.com/cloud/answer/13461325).
+
+### Sitio público en GitHub Pages
+
+El sitio estático está en [docs/](docs/index.html). Para publicarlo, sube esa carpeta a `main` y abre **Settings → Pages** en GitHub. En **Build and deployment**, selecciona **Deploy from a branch**, elige `main` y `/docs`, y guarda. Usa la URL que indique Pages y añade `privacy.html` al final para el campo de política de privacidad de Chrome Web Store. Todos los recursos se cargan con rutas relativas. [Guía de GitHub Pages](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site).
+
+Antes de enviar la ficha:
+
+- Confirma quién responde por la privacidad y qué canal público se usará para solicitudes de privacidad y soporte. Actualiza la [política publicada](docs/privacy.html), [soporte](docs/support.html) y [PRIVACY.md](PRIVACY.md).
+- Contrasta la pestaña **Privacy practices** del panel con el paquete final y la política publicada. El flujo actual trata identificadores del estudiante y de Google, actividad de reserva y cancelación en SchoolPack, y contenido del horario. Declara ese tratamiento aunque parte de los datos solo se procese en memoria o localmente. Verifica el propósito único, las justificaciones de permisos, la transferencia autorizada a Calendar y la certificación de Uso Limitado. La ficha del panel no está en el repositorio. [Campos de privacidad de Chrome Web Store](https://developer.chrome.com/docs/webstore/cws-dashboard-privacy).
+- Sustituye el botón temporal al obtener la URL pública de la ficha. Si añades capturas, usa imágenes reales de la extensión con datos de prueba. Completa también las pruebas de publicación descritas arriba.
