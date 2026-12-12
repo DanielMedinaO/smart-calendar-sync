@@ -215,6 +215,7 @@ export class GoogleAuthService {
         try {
           response = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
             headers: { Authorization: `Bearer ${token}` },
+            redirect: 'error',
             signal: AbortSignal.timeout(15_000),
           });
         } catch {

@@ -2,7 +2,7 @@
 
 Extensión de Chrome (Manifest V3) que sincroniza las clases de SchoolPack de la academia SMART con Google Calendar.
 
-> **Estado: v0.4.0, candidata de desarrollo.** La validación manual en Chrome, SchoolPack y Google Calendar sigue pendiente y es necesaria antes del cierre/publicación definitiva. Sincroniza automáticamente cuando Google y el destino están autorizados; no realiza consultas periódicas.
+> **Estado: v0.4.0, candidata a publicación.** La validación manual en Chrome, SchoolPack y Google Calendar sigue pendiente y es necesaria antes del cierre/publicación definitiva. Sincroniza automáticamente cuando Google y el destino están autorizados; no realiza consultas periódicas.
 
 ## Cómo funciona
 
@@ -66,7 +66,7 @@ Al abrir lee la caché (sin consultar), filtra las clases ya finalizadas, muestr
 
 Google Calendar muestra su propio estado y errores, independientes de SchoolPack. «Conectar con Google» abre el flujo de Chrome y Google; no hay un selector de cuentas propio. La autorización continúa en el background si se cierra el popup, y el popup observa los cambios de estado al volver a abrirse.
 
-El engranaje abre Configuración, con estado de Google, destino, recordatorios actuales (24 horas y 30 minutos) y acciones confirmadas dentro del popup. Desconectar, desvincular y borrar datos locales no eliminan automáticamente los eventos de Google Calendar. Diagnóstico muestra la comunicación con el worker, el estado disponible y un resumen agregado de la cola y la alarma de vigilancia; permite copiarlo sin datos personales ni identificadores. Los trabajos completados y los intentos sin resultado persistido no tienen contador ni fecha disponibles y se indican como «No disponible».
+El engranaje abre Configuración, con estado de Google, destino, recordatorios actuales (24 horas y 30 minutos) y acciones confirmadas dentro del popup. Desconectar, desvincular y borrar datos locales no eliminan automáticamente los eventos de Google Calendar. Diagnóstico muestra la comunicación con el worker, el estado disponible y un resumen agregado de la cola y la alarma de vigilancia; permite copiarlo sin datos personales ni identificadores.
 
 ### Sincronización manual con Google Calendar
 
@@ -165,13 +165,14 @@ Los eventos individuales inválidos (fecha imposible, fin ≤ inicio o duración
 
 ## Requisitos
 
-- Node.js 20 o superior
-- Google Chrome
+- Node.js 24 LTS, desde 24.15.0
+- Chrome 120 o posterior
+- zip y unzip para empaquetar
 
 ## Instalación local
 
 ```bash
-npm install
+npm ci
 npm run build
 ```
 
@@ -183,7 +184,7 @@ npm run build
 ### Comprobar que funciona
 
 - Abre el popup y entra en **Configuración → Diagnóstico**: el indicador debe mostrar *«comunicación con el background activa (PING/PONG)»* y el pie de página, la versión `v0.4.0`.
-- Entra en `https://schoolpack.smart.edu.co/idiomas/` y abre las DevTools: la consola debe mostrar `[Smart Calendar Sync] Content script loaded on SchoolPack.`
+- Inicia sesión en SchoolPack y comprueba que la última consulta se actualice en el popup.
 
 ### Validar con una sesión real de SMART
 
@@ -194,7 +195,7 @@ npm run build
    - Con dos pestañas de SchoolPack recién cargadas, en Network solo una debe pedir `aschedulerrequesthandler.aspx`.
    - Cierra todas las pestañas de SchoolPack: el popup conserva las clases con el aviso «pueden estar desactualizadas» y SchoolPack deja de aparecer como conectado.
    - Con el calendario abierto manualmente antes, no debe hacer un segundo clic y debe dejarlo abierto.
-   - Si falla, anota el código de error mostrado y la consola de la pestaña (`[Smart Calendar Sync]`).
+   - Si falla, anota el código mostrado en el diagnóstico del popup.
 4. Con Google conectado, pulsa **Sincronizar ahora** (se deshabilita mientras procesa).
 5. Cierra la sesión en SchoolPack y pulsa **Sincronizar ahora**: debe pedir iniciar sesión de nuevo, no mostrar «sin clases».
 6. En DevTools de la pestaña → Network, comprueba una sola petición a `aschedulerrequesthandler.aspx` con `from`/`to` del mes actual.
@@ -264,7 +265,7 @@ Cada ambiente tiene su propio Extension ID y, por tanto, su propio Client ID:
 | Desarrollo (sin empaquetar, `key` fijo) | ID derivado de `key` | Client ID de desarrollo |
 | Producción (Chrome Web Store) | ID asignado por la tienda | Client ID de producción |
 
-Actualmente el manifest usa un único Client ID. Cuando se publique, se sustituirá `oauth2.client_id` por el de producción (o se generará el manifest por modo de Vite); el resto de la configuración es idéntica.
+El manifest conserva el cliente actual. Antes de aprobar el ZIP final, verifica que el cliente registrado corresponda al Item ID de la tienda y que la audiencia esté habilitada para usuarios externos. Compila y prueba con la configuración aprobada para ese ID.
 
 ### ¿Por qué los usuarios finales no crean proyectos en Google Cloud?
 El proyecto y el Client ID pertenecen al desarrollador y solo identifican **la aplicación**. El usuario únicamente ve la pantalla de consentimiento de Google y autoriza su propia cuenta; sus datos nunca pasan por el proyecto. Mientras el estado sea *Testing*, solo los usuarios de prueba pueden autorizar; para uso general habrá que publicar la app (y verificarla si Google lo exige).
@@ -294,20 +295,30 @@ Los límites de frecuencia transitorios de Google se distinguen de los límites 
 
 ## Seguridad y permisos
 
-- Permisos: `storage` (caché y cola local), `identity` (OAuth con Google), `alarms` (recuperación de trabajos), `webRequest` (diagnóstico pasivo de SchoolPack) y `host_permissions` para `https://schoolpack.smart.edu.co/*` y `https://www.googleapis.com/*` (Calendar y UserInfo). No se piden `cookies`, `tabs`, `webRequestBlocking` ni acceso a todos los sitios. Los únicos scopes son `openid` y `calendar.app.created`.
+- Permisos: `storage` (caché y cola local), `identity` (OAuth con Google), `alarms` (recuperación de trabajos), `webRequest` (correlación pasiva de asignaciones y cancelaciones de SchoolPack) y `host_permissions` para `https://schoolpack.smart.edu.co/*` y `https://www.googleapis.com/*` (Calendar y UserInfo). No se piden `cookies`, `tabs`, `webRequestBlocking` ni acceso a todos los sitios. Los únicos scopes son `openid` y `calendar.app.created`.
 - El content script de horario solo se ejecuta en el frame principal bajo `/idiomas/`; otro script se inyecta únicamente en los iframes de asignación y cancelación identificados.
 - Los mensajes de SchoolPack no admiten URLs: el endpoint es una constante. Los únicos clics automatizados en SchoolPack son sobre el botón Horario y el cierre de ese mismo calendario; la extensión no reserva, cancela ni modifica clases.
-- No se leen cookies ni se almacenan contraseñas; Chrome Identity administra los tokens y su expiración. No se guardan tokens en storage ni se envían al popup o content script, y no se imprimen. Las clases se guardan solo en `chrome.storage.local` (sin `notes` ni XML) y se pueden borrar desde el popup; no se imprimen respuestas XML, no se cargan scripts remotos ni hay consultas periódicas.
+- No se leen cookies ni se almacenan contraseñas; Chrome Identity administra los tokens y su expiración. No se guardan tokens en storage ni se envían al popup o content script, y no se imprimen. Las clases se guardan solo en `chrome.storage.local` (sin `notes`, XML ni enlaces virtuales) y se pueden borrar desde el popup; no se imprimen respuestas XML, no se cargan scripts remotos ni hay consultas periódicas.
 - Los datos del servidor se muestran con `textContent`; nunca con `innerHTML`.
 
 ## Diagnóstico pasivo de acciones de SchoolPack
 
-El service worker observa únicamente solicitudes POST al endpoint oficial `/idiomas/wv0613.aspx` desde pestañas de SchoolPack. Extrae solo `_EventName` de `GXState`, sin guardar ni registrar el formulario, URL con parámetros o datos privados. `ERFR.0008` se registra como `POSSIBLE_BOOKING`, `E'ELIMINAR'.` como `CANCELLATION` y `ERFR.` como `REFRESH`; son señales observadas, no confirmaciones de una operación exitosa. Un estado HTTP 200 tampoco confirma el resultado de negocio.
+El service worker observa únicamente solicitudes POST al endpoint oficial `/idiomas/wv0613.aspx` desde pestañas de SchoolPack. Lee `_EventName` de `GXState` y los campos mínimos de la fila para identificar una posible cancelación. El formulario y la URL completa quedan fuera del almacenamiento y los logs. `ERFR.0008` se registra como `POSSIBLE_BOOKING`, `E'ELIMINAR'.` como `CANCELLATION` y `ERFR.` como `REFRESH`; son señales observadas, no confirmaciones de una operación exitosa. Un estado HTTP 200 tampoco confirma el resultado de negocio.
 
 La correlación HTTP vive en memoria, durante un máximo de 60 segundos y con un límite de 256 solicitudes; un reinicio puede perderla. El detector no modifica ni bloquea solicitudes. Las intenciones confiables se correlacionan durante 30 segundos con solicitudes terminadas; el mensaje `SCHOOLPACK_ACTION_DETECTED` indica una correlación, no una operación confirmada. Rechazar la confirmación nativa no inicia una recuperación si no se envía la solicitud correspondiente.
 
-Para comprobarlo, compila la extensión, recárgala en `chrome://extensions`, abre «Service worker» en los detalles de la extensión y observa su consola. Con una sesión real de SchoolPack, realiza una asignación o cancelación y busca mensajes `[SchoolPackActionDetector] ... observed` y `Request completed` (con código HTTP y duración). Verifica las señales en Chrome antes de considerarlas definitivas; no compartas capturas que incluyan información privada.
+Para comprobarlo, asigna y cancela una clase futura desde SchoolPack con la extensión vinculada. Verifica que el cambio se refleje una sola vez en el calendario secundario. El build de publicación desactiva los logs internos y el popup conserva el diagnóstico de estados y códigos.
 
 ## Reconciliación al sincronizar
 
 Tras cada sincronización válida (al entrar al home o manual), la extensión consulta con `Events.list` los eventos gestionados (`managedBy=smart-calendar-sync`) del rango consultado en SchoolPack y elimina, con `If-Match`, los futuros de la vinculación actual que ya no estén en el horario. Los eventos personales, pasados, recurrentes, de otra vinculación o sin procedencia verificable se conservan. Si el snapshot no es verificable o la lectura de Google falla, se registra `RECONCILIATION_BLOCKED codigo=...` y no se elimina nada.
+
+## Preparación de la entrega
+
+1. Ejecuta npm ci, npm audit, npm test y npm run package. El último comando valida tipos, compila y empaqueta el resultado. El manifest queda en la raíz del ZIP.
+2. Extrae el ZIP y cárgalo como extensión descomprimida en un perfil de Chrome de pruebas. Comprueba OAuth con el ID previsto para producción.
+3. Con cuentas de prueba, verifica una asignación, una cancelación confirmada, una cancelación abortada y una reconciliación tras reiniciar el worker. Cambia la cuenta de Google y el estudiante de SchoolPack, incluso entre pestañas. Comprueba que se requiera autorizar el nuevo destino antes de escribir y que se conserven los eventos personales y de otras vinculaciones.
+4. Completa la ficha gratuita, capturas con datos ficticios, contacto de soporte, justificaciones de permisos y declaraciones de privacidad. Publica una URL accesible para la [política de privacidad](PRIVACY.md) tras completar el contacto. Habilita la verificación en dos pasos del editor y prepara instrucciones de revisión con un entorno de SchoolPack de prueba.
+5. Confirma audiencia, marca, dominios y verificación aplicable en Google Auth Platform. Repite la prueba con un usuario externo a la lista de Testing. Registra el ZIP final, su SHA-256 y el resultado de las pruebas.
+
+Referencias oficiales [publicación](https://developer.chrome.com/docs/webstore/publish), [declaraciones de privacidad](https://developer.chrome.com/docs/webstore/cws-dashboard-privacy), [verificación OAuth](https://support.google.com/cloud/answer/13461325).

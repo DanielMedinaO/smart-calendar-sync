@@ -9,7 +9,6 @@ const emptyAccount = (): CalendarAccountState => ({ calendar: null, creationPend
 const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
 
 type CalendarOperation = 'CREATE_CALENDAR' | 'GET_CALENDAR' | 'VERIFY_ACCESS' | 'CREATE_EVENT' | 'GET_EVENT' | 'PATCH_EVENT' | 'LIST_EVENTS' | 'DELETE_EVENT';
-type AccessDiagnostic = { calendarToken?: string };
 
 function retryAfterMs(value: string | null, now: number): number | undefined {
   if (value === null) return undefined;
@@ -64,23 +63,19 @@ export class GoogleCalendarService {
     this.#storage = storage;
   }
 
-  async #request(operation: CalendarOperation, sub: string, path: string, method: 'GET' | 'POST' | 'PATCH' | 'DELETE', body?: unknown, safe = false, diagnostic?: AccessDiagnostic, etag?: string): Promise<unknown> {
+  async #request(operation: CalendarOperation, sub: string, path: string, method: 'GET' | 'POST' | 'PATCH' | 'DELETE', body?: unknown, safe = false, etag?: string): Promise<unknown> {
     let refreshed = false;
-    let rejectedToken: string | undefined;
     try {
       for (let attempt = 0; ; attempt++) {
         const context = await this.#auth.getIdentityContext();
         if (context.sub !== sub) throw new GoogleCalendarError('ACCOUNT_CHANGED', 'La cuenta de Google cambió. Actualiza las clases antes de sincronizar.');
-        if (refreshed) {
-          logger.info(`TOKEN_RECOVERY_RESULT origen=CALENDAR operacion=${operation} mismo_token=${context.token === rejectedToken}`);
-          rejectedToken = undefined;
-        }
         let response: Response;
         try {
           response = await fetch(BASE + path, {
             method,
             headers: { Authorization: `Bearer ${context.token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(etag ? { 'If-Match': etag } : {}) },
             ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+            redirect: 'error',
             signal: AbortSignal.timeout(15_000),
           });
         } catch {
@@ -91,14 +86,10 @@ export class GoogleCalendarService {
           }
           throw new GoogleCalendarError('NETWORK', 'No se pudo contactar con Google Calendar o se agotó el tiempo de espera.');
         }
-        if (response.status === 401 && operation === 'VERIFY_ACCESS' && diagnostic?.calendarToken !== undefined) {
-          logger.warn(`CALENDAR_ACCESS_DIAGNOSTIC mismo_token_lectura=${context.token === diagnostic.calendarToken} redireccionada=${response.redirected}`);
-        }
         if (response.status === 401 && !refreshed) {
           const reason = await authenticationReason(response);
           logger.warn(`CALENDAR_REQUEST_FAILED codigo=HTTP_401 motivo=TOKEN_REJECTED operacion=${operation} detalle=${reason}`);
           refreshed = true;
-          rejectedToken = context.token;
           await this.#auth.invalidateToken(context.token);
           continue;
         }
@@ -115,7 +106,6 @@ export class GoogleCalendarService {
           }
           try {
             const value: unknown = await response.json();
-            if (operation === 'GET_CALENDAR' && diagnostic) diagnostic.calendarToken = context.token;
             if (refreshed) logger.info('TOKEN_RECOVERY_SUCCEEDED origen=CALENDAR motivo=REQUEST_ACCEPTED');
             return value;
           } catch {
@@ -154,7 +144,7 @@ export class GoogleCalendarService {
         const message = messages[code] ?? (response.status >= 500
           ? 'Google Calendar no está disponible temporalmente.'
           : 'Google Calendar no pudo completar la solicitud.');
-        throw new GoogleCalendarError(code, `${message} (HTTP ${response.status}${reason ? `, motivo: ${reason}` : ''})`, response.status, reason || undefined, retryAfter);
+        throw new GoogleCalendarError(code, `${message} (HTTP ${response.status})`, response.status, reason || undefined, retryAfter);
       }
     } catch (error) {
       if (refreshed) {
@@ -189,17 +179,17 @@ export class GoogleCalendarService {
     return this.#getCalendar(sub, calendarId);
   }
 
-  async #getCalendar(sub: string, calendarId: string, diagnostic?: AccessDiagnostic): Promise<CalendarResource> {
+  async #getCalendar(sub: string, calendarId: string): Promise<CalendarResource> {
     this.#assertSecondary(calendarId);
-    return this.#calendar(await this.#request('GET_CALENDAR', sub, `/calendars/${encodeURIComponent(calendarId)}`, 'GET', undefined, true, diagnostic));
+    return this.#calendar(await this.#request('GET_CALENDAR', sub, `/calendars/${encodeURIComponent(calendarId)}`, 'GET', undefined, true));
   }
 
-  async #verifyAccess(sub: string, calendarId: string, diagnostic: AccessDiagnostic): Promise<void> {
+  async #verifyAccess(sub: string, calendarId: string): Promise<void> {
     const data = await this.#request(
       'VERIFY_ACCESS',
       sub,
       `/calendars/${encodeURIComponent(calendarId)}/events?maxResults=1&fields=accessRole`,
-      'GET', undefined, true, diagnostic,
+      'GET', undefined, true,
     );
     if (!record(data) || data.accessRole !== 'owner') {
       throw new GoogleCalendarError('CALENDAR_NOT_OWNED', 'No se pudo verificar el acceso de administrador al calendario secundario.');
@@ -220,10 +210,9 @@ export class GoogleCalendarService {
     const promise = (async () => {
       const account = await this.#storage.getCalendarAccount(sub) ?? emptyAccount();
       if (account.calendar) {
-        const diagnostic: AccessDiagnostic = {};
-        const calendar = await this.#getCalendar(sub, account.calendar.id, diagnostic);
+        const calendar = await this.#getCalendar(sub, account.calendar.id);
         if (calendar.id !== account.calendar.id) throw new GoogleCalendarError('INVALID_RESPONSE', 'Google Calendar devolvió un identificador inesperado.');
-        await this.#verifyAccess(sub, calendar.id, diagnostic);
+        await this.#verifyAccess(sub, calendar.id);
         return calendar;
       }
       if (!confirmCreation) {
@@ -264,7 +253,7 @@ export class GoogleCalendarService {
       throw new GoogleCalendarError('EVENT_CONFLICT', 'No se pudo verificar la procedencia del evento.');
     }
     await this.#request('DELETE_EVENT', sub, `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(existing.id)}`,
-      'DELETE', undefined, false, undefined, existing.etag);
+      'DELETE', undefined, false, existing.etag);
   }
 
   async restoreEvent(sub: string, calendarId: string, event: CalendarEventInput, existing: CalendarEventResource): Promise<CalendarEventResource> {
@@ -274,7 +263,7 @@ export class GoogleCalendarService {
       private: { ...existing.extendedProperties?.private, ...fields.extendedProperties.private },
     } };
     const data = await this.#request('PATCH_EVENT', sub, `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(id)}`,
-      'PATCH', body, false, undefined, existing.etag);
+      'PATCH', body, false, existing.etag);
     const restored = this.#event(data);
     const dateMatches = (value: unknown, expected: { dateTime: string; timeZone: string }): boolean =>
       record(value) && typeof value.dateTime === 'string' && Date.parse(value.dateTime) === Date.parse(expected.dateTime) &&

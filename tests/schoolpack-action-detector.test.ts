@@ -131,10 +131,10 @@ describe('SchoolPackActionDetector', () => {
     api.completed(completedDetails());
     api.completed(completedDetails({ requestId: 'missing' }));
     expect(vi.mocked(console.info).mock.calls).toEqual([
-      ['[SchoolPackActionDetector] POSSIBLE_BOOKING observed'],
-      ['[SchoolPackActionDetector] CANCELLATION observed'],
-      ['[SchoolPackActionDetector] Request completed', { statusCode: 500, durationMs: 50 }],
-      ['[SchoolPackActionDetector] Request completed', { statusCode: 200, durationMs: 123 }],
+      ['[SmartSync] [SchoolPackActionDetector] POSSIBLE_BOOKING observed'],
+      ['[SmartSync] [SchoolPackActionDetector] CANCELLATION observed'],
+      ['[SmartSync] [SchoolPackActionDetector] Request completed status=500 durationMs=50'],
+      ['[SmartSync] [SchoolPackActionDetector] Request completed status=200 durationMs=123'],
     ]);
     expect(JSON.stringify(vi.mocked(console.info).mock.calls)).not.toContain('synthetic-secret');
   });
@@ -148,10 +148,10 @@ describe('SchoolPackActionDetector', () => {
     api.completed(completedDetails({ requestId: '2' }));
     await Promise.resolve();
     expect(vi.mocked(console.info).mock.calls).toEqual([
-      ['[SchoolPackActionDetector] REFRESH observed'],
-      ['[SchoolPackActionDetector] Request completed', { statusCode: 200, durationMs: 123 }],
-      ['[SchoolPackActionDetector] POSSIBLE_BOOKING observed'],
-      ['[SchoolPackActionDetector] Request failed'],
+      ['[SmartSync] [SchoolPackActionDetector] REFRESH observed'],
+      ['[SmartSync] [SchoolPackActionDetector] Request completed status=200 durationMs=123'],
+      ['[SmartSync] [SchoolPackActionDetector] POSSIBLE_BOOKING observed'],
+      ['[SmartSync] [SchoolPackActionDetector] Request failed'],
     ]);
     expect(JSON.stringify(vi.mocked(console.info).mock.calls)).not.toContain('synthetic-secret');
   });
@@ -189,7 +189,7 @@ describe('SchoolPackActionDetector', () => {
     api.before(beforeDetails({ requestBody: form("E'ELIMINAR'.") }));
     api.completed(completedDetails());
     await Promise.resolve();
-    expect(console.warn).toHaveBeenCalledWith('[SchoolPackActionDetector] CANCELLATION_TARGET codigo=ROW_INVALID');
+    expect(console.warn).toHaveBeenCalledWith('[SmartSync] [SchoolPackActionDetector] CANCELLATION_TARGET codigo=ROW_INVALID');
     expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toContain('synthetic-secret');
   });
 
@@ -226,7 +226,7 @@ describe('SchoolPackActionDetector', () => {
     api.before(beforeDetails());
     await Promise.resolve();
     api.completed(completedDetails());
-    expect(console.warn).toHaveBeenCalledWith('[SchoolPackActionDetector] Unable to validate tab');
+    expect(console.warn).toHaveBeenCalledWith('[SmartSync] [SchoolPackActionDetector] Unable to validate tab');
     expect(console.info).not.toHaveBeenCalled();
   });
 });

@@ -1,3 +1,4 @@
+import { logger } from '../utils/logger';
 import type { SchoolPackAction, SchoolPackActionContext } from '../models/messages';
 import { canonicalStorageValue, type StorageArea } from '../services/storage.service';
 import { isCancellationJob, type CancellationJob } from '../services/sync-queue.service';
@@ -94,7 +95,7 @@ export class ScheduleRefreshCoordinator {
       if (existing < 0) entries.push(entry);
       else entries[existing] = entry;
       await this.write(entries);
-      console.info('[SchoolPackActionDetector] SCHOOLPACK_SCHEDULE_INVALIDATED');
+      logger.info('[SchoolPackActionDetector] SCHOOLPACK_SCHEDULE_INVALIDATED');
       await this.schedule(entries);
     });
   }
@@ -109,7 +110,7 @@ export class ScheduleRefreshCoordinator {
       if (!entry) return;
       entry.ambiguous = true;
       await this.write(entries);
-      console.info('[SchoolPackActionDetector] SCHOOLPACK_SCHEDULE_INVALIDATED');
+      logger.info('[SchoolPackActionDetector] SCHOOLPACK_SCHEDULE_INVALIDATED');
     });
   }
 
@@ -124,7 +125,7 @@ export class ScheduleRefreshCoordinator {
       if (canonicalStorageValue((await this.storage.get(UNVERIFIED_KEY))[UNVERIFIED_KEY]) !== canonicalStorageValue(entries)) {
         throw new Error('Unverified invalidation not persisted');
       }
-      console.warn('[SchoolPackActionDetector] SCHOOLPACK_SCHEDULE_INVALIDATED codigo=IDENTITY_UNAVAILABLE');
+      logger.warn('[SchoolPackActionDetector] SCHOOLPACK_SCHEDULE_INVALIDATED codigo=IDENTITY_UNAVAILABLE');
     });
   }
 
@@ -209,7 +210,7 @@ export class ScheduleRefreshCoordinator {
     const next = Math.min(...due);
     await this.alarms.create(SCHEDULE_REFRESH_ALARM, { when: Math.max(Date.now() + 1000, next) });
     this.timer = setTimeout(() => {
-      void this.process().catch(() => console.error('[SchoolPackActionDetector] SCHEDULE_REFRESH codigo=COORDINATOR_FAILED'));
+      void this.process().catch(() => logger.error('[SchoolPackActionDetector] SCHEDULE_REFRESH codigo=COORDINATOR_FAILED'));
     }, Math.max(0, next - Date.now()));
   }
 
@@ -231,7 +232,7 @@ export class ScheduleRefreshCoordinator {
       try {
         result = await this.refresh(entry, isCurrent);
       } catch {
-        console.error('[SchoolPackActionDetector] SCHEDULE_REFRESH codigo=UNEXPECTED_ERROR');
+        logger.error('[SchoolPackActionDetector] SCHEDULE_REFRESH codigo=UNEXPECTED_ERROR');
         result = 'failed';
       }
       await this.transaction(async () => {
@@ -248,7 +249,7 @@ export class ScheduleRefreshCoordinator {
             } else {
               pending.waiting = true;
               pending.waitReason = 'blocked';
-              console.warn('[SchoolPackActionDetector] SCHEDULE_REFRESH codigo=AMBIGUOUS_PENDING');
+              logger.warn('[SchoolPackActionDetector] SCHEDULE_REFRESH codigo=AMBIGUOUS_PENDING');
             }
           } else if (result === 'success') entries.splice(index, 1);
           else if (typeof result === 'object') {

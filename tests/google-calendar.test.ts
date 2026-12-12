@@ -347,12 +347,13 @@ describe('Google Calendar sync', () => {
       expect(env.patches()).toHaveLength(0);
     });
 
-    it('preserves Google rejection status and reason without OAuth recovery', async () => {
+    it('preserves Google rejection status without persisting the remote reason', async () => {
       const env = await prepare();
       env.setPatchResponse(() => json({ error: { errors: [{ reason: 'forbiddenForNonOrganizer' }] } }, 403));
       const result = await env.sync.sync(false, false, env.refresh);
       expect(result).toMatchObject({ ok: true, result: { failed: 1, restored: 0,
-        errors: [expect.stringMatching(/HTTP_403.*HTTP 403, motivo: forbiddenForNonOrganizer/)] } });
+        errors: [expect.stringMatching(/HTTP_403.*HTTP 403/)] } });
+      expect(JSON.stringify(result)).not.toContain('forbiddenForNonOrganizer');
       expect(env.identity.removeCachedAuthToken).not.toHaveBeenCalled();
       expect((await env.storage.getCalendarAccount('student-a'))?.lastSuccessfulResult).toBeNull();
     });
@@ -389,11 +390,11 @@ describe('Google Calendar sync', () => {
       expect(env.patches()).toHaveLength(1);
     });
 
-    it('limits repeated ETag conflicts and preserves the HTTP reason', async () => {
+    it('limits repeated ETag conflicts and preserves the HTTP status', async () => {
       const env = await prepare();
       env.setPatchResponse(() => json({ error: { errors: [{ reason: 'conditionNotMet' }] } }, 412));
       expect(await env.sync.sync(false, false, env.refresh)).toMatchObject({ ok: true,
-        result: { failed: 1, errors: [expect.stringMatching(/HTTP_412.*conditionNotMet/)] } });
+        result: { failed: 1, errors: [expect.stringMatching(/HTTP_412.*HTTP 412/)] } });
       expect(env.patches()).toHaveLength(2);
       expect(env.identity.removeCachedAuthToken).not.toHaveBeenCalled();
     });
@@ -409,7 +410,7 @@ describe('Google Calendar sync', () => {
     });
   });
 
-  it('compares access-check tokens and redirects without exposing credentials or identifiers', async () => {
+  it('retries access checks without retaining diagnostics about tokens', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const env = setup();
     await env.auth.connect();
@@ -438,8 +439,7 @@ describe('Google Calendar sync', () => {
     await expect(new GoogleCalendarService(env.auth, env.storage).ensureCalendarExists('student-a', false))
       .rejects.toMatchObject({ reason: 'CALENDAR_HTTP_401' });
     const logs = JSON.stringify(warn.mock.calls);
-    expect(logs).toContain('CALENDAR_ACCESS_DIAGNOSTIC mismo_token_lectura=true redireccionada=true');
-    expect(logs).toContain('CALENDAR_ACCESS_DIAGNOSTIC mismo_token_lectura=false redireccionada=false');
+    expect(logs).not.toContain('mismo_token');
     expect(logs).not.toContain('secret-token');
     expect(logs).not.toContain('private-calendar');
     expect(logs).not.toContain('student-a');
@@ -474,7 +474,7 @@ describe('Google Calendar sync', () => {
     await expect(new GoogleCalendarService(env.auth, env.storage).getCalendar('student-a', 'private-calendar'))
       .rejects.toMatchObject({ reason: 'CALENDAR_HTTP_401' });
     const logs = JSON.stringify([...info.mock.calls, ...warn.mock.calls]);
-    expect(logs).toContain(`operacion=GET_CALENDAR mismo_token=${sameToken}`);
+    expect(logs).not.toContain('mismo_token');
     expect(logs).toContain('operacion=GET_CALENDAR detalle=AUTH_ERROR');
     expect(logs).toContain('operacion=GET_CALENDAR detalle=OTHER');
     expect(logs).not.toContain('secret-token');

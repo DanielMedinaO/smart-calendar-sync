@@ -71,7 +71,7 @@ describe('background action integration', () => {
     vi.stubGlobal('chrome', {
       runtime: { id: 'ext', getURL: () => 'chrome-extension://ext/', onInstalled: { addListener: vi.fn() },
         onStartup: { addListener: vi.fn() }, onMessage: { addListener: listener }, sendMessage: vi.fn(async () => {}) },
-      storage: { local: area, onChanged: { addListener: vi.fn() } }, identity,
+      storage: { local: Object.assign(area, { setAccessLevel: vi.fn().mockResolvedValue(undefined) }), onChanged: { addListener: vi.fn() } }, identity,
       alarms: { get: vi.fn(async () => undefined), create: vi.fn(async () => {}), clear: vi.fn(async () => true),
         onAlarm: { addListener: vi.fn() } },
       tabs: { get: vi.fn(async () => ({ id: 1, url: mainUrl })), query: vi.fn(async () => [{ id: 1, url: mainUrl }]),
@@ -88,6 +88,16 @@ describe('background action integration', () => {
       url: endpoint, tab: { id: 1, url: mainUrl, index: 0, pinned: false, highlighted: false, active: true,
         incognito: false, selected: true, discarded: false, autoDiscardable: true, frozen: false,
         lastAccessed: Date.now(), groupId: -1, windowId: 1 } };
+    if (scenario === 'normal') {
+      const onMessage = listener.mock.calls[0]![0];
+      const request = { type: 'SCHOOLPACK_FINGERPRINT', studentDocument: 'STUDENT123' };
+      expect(onMessage(request, sender, vi.fn())).toBe(false);
+      expect(onMessage(request, { ...sender, frameId: 0, url: 'https://example.test/' }, vi.fn())).toBe(false);
+      expect(chrome.storage.local.setAccessLevel).toHaveBeenCalledWith({ accessLevel: 'TRUSTED_CONTEXTS' });
+      await expect(new Promise((resolve) =>
+        onMessage(request, { ...sender, frameId: 0, url: mainUrl }, resolve))).resolves.toBe(fingerprint);
+      expect(JSON.stringify(area.data)).not.toContain('STUDENT123');
+    }
     if (scenario !== 'no click signal') {
       await new Promise<unknown>((resolve) => listener.mock.calls[0]![0]({
         type: 'SCHOOLPACK_ACTION_INTENT', action: 'CANCELLATION', timeStamp: Date.now(), fingerprint, documentToken,
@@ -147,7 +157,7 @@ describe('background action integration', () => {
         onInstalled: { addListener: vi.fn() }, onStartup: { addListener: vi.fn() },
         onMessage: { addListener: runtimeListener }, sendMessage: vi.fn(async () => {}),
       },
-      storage: { local: area, onChanged: { addListener: vi.fn() } },
+      storage: { local: Object.assign(area, { setAccessLevel: vi.fn().mockResolvedValue(undefined) }), onChanged: { addListener: vi.fn() } },
       identity: { getAuthToken: vi.fn(), removeCachedAuthToken: vi.fn(), clearAllCachedAuthTokens: vi.fn() },
       alarms: {
         get: vi.fn(async () => undefined), create: vi.fn(async () => {}), clear: vi.fn(async () => true),

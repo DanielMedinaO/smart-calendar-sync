@@ -60,7 +60,7 @@ describe('popup views and diagnostics', () => {
     (document.getElementById('copy-diagnostics') as HTMLButtonElement).click();
     await vi.waitFor(() => expect(copy).toHaveBeenCalled());
     const text = copy.mock.calls[0]![0];
-    expect(text).toContain('Trabajos completados: No disponible');
+    expect(text).not.toContain('Trabajos completados');
     expect(text).not.toContain('secret-calendar-id');
     expect(text).not.toContain('Personal name');
     (document.getElementById('diagnostics-back') as HTMLButtonElement).click();

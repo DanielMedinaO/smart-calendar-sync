@@ -1,3 +1,4 @@
+import { logger } from '../utils/logger';
 import type { SchoolPackAction, SchoolPackActionContext, SchoolPackActionIntentMessage } from '../models/messages';
 import type { ObservedSchoolPackAction } from './schoolpack-action-detector';
 import type { CancellationTarget } from './schoolpack-cancellation';
@@ -89,7 +90,7 @@ export class SchoolPackActionCorrelation {
             this.unverifiedRequests.push({ id, tabId, action, timeStamp, ...(target ? { cancellationTarget: target } : {}) });
             if (this.unverifiedRequests.length > MAX_SIGNALS) this.unverifiedRequests.shift();
           }
-          if (matched) console.info(`[SchoolPackActionDetector] SCHOOLPACK_ACTION_DETECTED action=${action}`);
+          if (matched) logger.info(`[SchoolPackActionDetector] SCHOOLPACK_ACTION_DETECTED action=${action}`);
           const anchor = matched ? { documentToken: matched.documentToken, fingerprint: matched.fingerprint } : undefined;
           if (target) await this.onUnverified(tabId, action, anchor, id, target);
           else await this.onUnverified(tabId, action, anchor, id);
@@ -110,7 +111,7 @@ export class SchoolPackActionCorrelation {
         request.timeStamp >= timeStamp && request.timeStamp - timeStamp <= WINDOW_MS);
       if (index >= 0) {
         const request = this.unverifiedRequests[index]!;
-        console.info(`[SchoolPackActionDetector] SCHOOLPACK_ACTION_DETECTED action=${action}`);
+        logger.info(`[SchoolPackActionDetector] SCHOOLPACK_ACTION_DETECTED action=${action}`);
         if (request.cancellationTarget) await this.onUnverified(tabId, action, context, request.id, request.cancellationTarget);
         else await this.onUnverified(tabId, action, context, request.id);
         this.unverifiedRequests.splice(index, 1);
@@ -122,7 +123,7 @@ export class SchoolPackActionCorrelation {
         intent.fingerprint === context.fingerprint && intent.documentToken === context.documentToken &&
         timeStamp >= intent.timeStamp && timeStamp - intent.timeStamp <= WINDOW_MS);
       if (index >= 0) this.intents.splice(index, 1);
-      console.info('[SchoolPackActionDetector] CANCELLATION_CORRELATION codigo=REQUEST_VERIFIED');
+      logger.info('[SchoolPackActionDetector] CANCELLATION_CORRELATION codigo=REQUEST_VERIFIED');
       await this.onMatch(tabId, context, target);
       return;
     }
@@ -138,7 +139,7 @@ export class SchoolPackActionCorrelation {
     if (match >= 0) {
       const request = own === this.requests ? signal : opposite[match]!;
       opposite.splice(match, 1);
-      console.info(`[SchoolPackActionDetector] SCHOOLPACK_ACTION_DETECTED action=${action}`);
+      logger.info(`[SchoolPackActionDetector] SCHOOLPACK_ACTION_DETECTED action=${action}`);
       await this.onMatch(tabId, context, request.cancellationTarget);
       return;
     }

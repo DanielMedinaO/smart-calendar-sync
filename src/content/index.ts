@@ -1,4 +1,5 @@
 import {
+  MESSAGE_SCHOOLPACK_FINGERPRINT,
   MESSAGE_SMART_FETCH_COMPLETED,
   MESSAGE_SMART_FETCH_FAILED,
   MESSAGE_SMART_FETCH_STARTED,
@@ -21,8 +22,6 @@ import { logger } from '../utils/logger';
 import { createAutoRun } from './auto-run';
 import { createFetchHandler } from './fetch-handler';
 import { readStudentDocument } from './student-identity';
-import { AccountLinkingService } from '../services/account-linking.service';
-import type { StorageArea } from '../services/storage.service';
 import { isActionContextReady, refreshFromAction } from './action-refresh-context';
 
 function notifyProgress(status: ScheduleProgressStatus): void {
@@ -56,7 +55,13 @@ async function reportResult(response: SmartClassesResponse, studentDocument: str
 if (window.top === window) {
   let documentToken = crypto.randomUUID();
   let observedStudent = readStudentDocument(document);
-  const actionLinking = new AccountLinkingService(chrome.storage.local as StorageArea);
+  async function fingerprint(studentDocument: string): Promise<string> {
+    const value: unknown = await chrome.runtime.sendMessage({ type: MESSAGE_SCHOOLPACK_FINGERPRINT, studentDocument });
+    if (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)) {
+      throw new Error('No se pudo verificar la identidad de SchoolPack.');
+    }
+    return value;
+  }
   // Leaving the page cancels any initialization in progress (and its observers/timers).
   const abort = new AbortController();
   window.addEventListener('pagehide', () => abort.abort(), { once: true });
@@ -132,7 +137,7 @@ if (window.top === window) {
         sendResponse(null);
         return false;
       }
-      void actionLinking.fingerprint(studentDocument).then(
+      void fingerprint(studentDocument).then(
         (fingerprint) => {
           if (documentToken !== currentToken || readStudentDocument(document) !== studentDocument) {
             sendResponse(null);
@@ -157,7 +162,7 @@ if (window.top === window) {
       const currentToken = documentToken;
       const range = 'queryRange' in message && isQueryRange(message.queryRange) ? message.queryRange : undefined;
       void refreshFromAction(document, expected, currentToken, () => documentToken,
-        (value) => actionLinking.fingerprint(value),
+        fingerprint,
         range ? () => fetchRange(range) : handleFetch).then(sendResponse, () => {
         logger.error('SCHEDULE_REFRESH codigo=UNEXPECTED_ERROR');
         sendResponse(null);

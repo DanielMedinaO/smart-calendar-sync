@@ -20,7 +20,7 @@ describe('SchoolPack action correlation', () => {
     const correlation = new SchoolPackActionCorrelation(async () => context('fingerprint'), () => 1200);
     await correlation.completed(request(observed));
     await correlation.intent(1, intent(action), 2, 'iframe-document', context('fingerprint'));
-    expect(log).toHaveBeenCalledWith(`[SchoolPackActionDetector] SCHOOLPACK_ACTION_DETECTED action=${action}`);
+    expect(log).toHaveBeenCalledWith(`[SmartSync] [SchoolPackActionDetector] SCHOOLPACK_ACTION_DETECTED action=${action}`);
   });
 
   it('does not confirm a rejected cancellation, REFRESH, or a request before the click', async () => {

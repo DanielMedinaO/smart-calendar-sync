@@ -1,14 +1,15 @@
 import { defineConfig } from 'vitest/config'
 
 /**
- * Two builds share this config (see the "build" script):
+ * Three builds share this config (see the "build" script):
  *  - default mode: popup (index.html) + background service worker (ES module).
- *  - "content" mode: the content script as a standalone IIFE with no imports/exports.
+ *  - "content" and "action" modes: standalone content scripts with no imports/exports.
  *    It is built separately so the bundler never extracts shared chunks into it.
  */
 export default defineConfig(({ mode }) => {
   if (mode === 'content' || mode === 'action') {
     return {
+      publicDir: false,
       build: {
         outDir: 'dist',
         emptyOutDir: false,

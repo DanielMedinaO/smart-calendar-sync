@@ -1,3 +1,4 @@
+import { logger } from '../utils/logger';
 import { SMART_ORIGIN } from '../services/smart-constants';
 import { isSmartTabUrl } from '../services/smart-tabs.service';
 import { inspectCancellationTarget, type CancellationTarget } from './schoolpack-cancellation';
@@ -166,12 +167,12 @@ export class SchoolPackActionDetector {
     const state = extractGxState(details.requestBody);
     const event = state?._EventName;
     if (typeof event !== 'string' || !event) {
-      console.warn('[SchoolPackActionDetector] SCHOOLPACK_REQUEST codigo=GXSTATE_UNREADABLE');
+      logger.warn('[SchoolPackActionDetector] SCHOOLPACK_REQUEST codigo=GXSTATE_UNREADABLE');
       return;
     }
     const action = classifySchoolPackEvent(event);
     if (action === 'UNKNOWN') {
-      console.warn('[SchoolPackActionDetector] SCHOOLPACK_REQUEST codigo=EVENT_UNRECOGNIZED');
+      logger.warn('[SchoolPackActionDetector] SCHOOLPACK_REQUEST codigo=EVENT_UNRECOGNIZED');
       return;
     }
 
@@ -210,15 +211,15 @@ export class SchoolPackActionDetector {
         this.remove(requestId);
         return;
       }
-      console.info(`[SchoolPackActionDetector] ${entry.action} observed`);
+      logger.info(`[SchoolPackActionDetector] ${entry.action} observed`);
       if (entry.cancellationTargetCode) {
-        console.warn(`[SchoolPackActionDetector] CANCELLATION_TARGET codigo=${entry.cancellationTargetCode}`);
+        logger.warn(`[SchoolPackActionDetector] CANCELLATION_TARGET codigo=${entry.cancellationTargetCode}`);
       }
       this.finish(requestId, entry);
     }, () => {
       if (this.pending.get(requestId) !== entry) return;
       this.remove(requestId);
-      console.warn('[SchoolPackActionDetector] Unable to validate tab');
+      logger.warn('[SchoolPackActionDetector] Unable to validate tab');
     });
   }
 
@@ -240,14 +241,14 @@ export class SchoolPackActionDetector {
     if (!entry.valid || !entry.end) return;
     if (entry.end.kind === 'completed') {
       const duration = Math.max(0, entry.end.timeStamp - entry.timeStamp);
-      console.info('[SchoolPackActionDetector] Request completed', { statusCode: entry.end.statusCode, durationMs: duration });
+      logger.info(`[SchoolPackActionDetector] Request completed status=${entry.end.statusCode} durationMs=${duration}`);
       if (entry.action !== 'CANCELLATION' || (entry.end.statusCode >= 200 && entry.end.statusCode < 300)) {
         this.onCompleted?.({ action: entry.action, tabId: entry.tabId, frameId: entry.frameId,
           ...(entry.documentId ? { documentId: entry.documentId } : {}), timeStamp: entry.end.timeStamp,
           ...(entry.cancellationTarget ? { cancellationTarget: entry.cancellationTarget } : {}) });
       }
     } else {
-      console.info('[SchoolPackActionDetector] Request failed');
+      logger.info('[SchoolPackActionDetector] Request failed');
     }
     this.remove(requestId);
   }

@@ -64,7 +64,7 @@ function upgradeSyncResponse(value: unknown): unknown {
 
 function toStoredClass(smartClass: SmartClassesSuccess['classes'][number]): StoredSmartClass {
   const { notes: _notes, ...rest } = smartClass;
-  return rest;
+  return { ...rest, virtualLink: null };
 }
 
 /**
@@ -91,7 +91,18 @@ export class StorageService {
   async getData(): Promise<StoredSmartData | null> {
     const stored = await this.#area.get(STORAGE_KEY_CLASSES);
     const value = stored[STORAGE_KEY_CLASSES];
-    return isStoredSmartData(value) ? value : null;
+    if (!isStoredSmartData(value)) return null;
+    return { ...value, classes: value.classes.map((item) => ({ ...item, virtualLink: null })) };
+  }
+
+  removeLegacyClassLinks(): Promise<void> {
+    return this.#serial(async () => {
+      const stored = (await this.#area.get(STORAGE_KEY_CLASSES))[STORAGE_KEY_CLASSES];
+      if (!isStoredSmartData(stored) || !stored.classes.some((item) => item.virtualLink !== null)) return;
+      await this.#area.set({
+        [STORAGE_KEY_CLASSES]: { ...stored, classes: stored.classes.map((item) => ({ ...item, virtualLink: null })) },
+      });
+    });
   }
 
   async getCalendarAccount(sub: string): Promise<CalendarAccountState | null> {

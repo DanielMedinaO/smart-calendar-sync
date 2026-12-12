@@ -17,6 +17,7 @@ export function isDiagnosticErrorCode(value: string): boolean {
     DIAGNOSTIC_SYNC_CODES.has(value) || /^HTTP_[1-5][0-9]{2}$/.test(value);
 }
 
+export const MESSAGE_SCHOOLPACK_FINGERPRINT = 'SCHOOLPACK_FINGERPRINT';
 export const MESSAGE_PING = 'PING';
 export const MESSAGE_PONG = 'PONG';
 export const MESSAGE_GET_SMART_CLASSES = 'GET_SMART_CLASSES';

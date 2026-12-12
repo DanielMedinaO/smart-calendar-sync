@@ -11,7 +11,7 @@ import { rangeForCancellations, SYNC_QUEUE_ALARM, SYNC_QUEUE_WATCHDOG_ALARM, typ
 import { SchoolPackActionDetector } from './schoolpack-action-detector';
 import { SchoolPackActionCorrelation } from './schoolpack-action-correlation';
 import { isSchoolPackActionContext, isSchoolPackActionIntentMessage, isSmartClassesResponse, MESSAGE_SCHOOLPACK_ACTION_CONTEXT,
-  MESSAGE_SCHOOLPACK_ACTION_REFRESH, MESSAGE_SCHOOLPACK_CONTEXT_READY, MESSAGE_SCHOOLPACK_FRAME_CONTEXT } from '../models/messages';
+  MESSAGE_SCHOOLPACK_ACTION_REFRESH, MESSAGE_SCHOOLPACK_CONTEXT_READY, MESSAGE_SCHOOLPACK_FINGERPRINT, MESSAGE_SCHOOLPACK_FRAME_CONTEXT } from '../models/messages';
 import { isSmartTabUrl } from '../services/smart-tabs.service';
 import { ScheduleRefreshCoordinator, SCHEDULE_REFRESH_ALARM } from './schedule-refresh-coordinator';
 import { STORAGE_KEY_SYNC_QUEUE } from '../models/storage.model';
@@ -19,12 +19,12 @@ import { cancellationMatchCounts, matchCancellationTarget } from './schoolpack-c
 import type { CancellationTarget } from './schoolpack-cancellation';
 import type { SchoolPackActionContext } from '../models/messages';
 
-chrome.runtime.onInstalled.addListener(() => {
-  logger.info('Service worker installed.');
-});
+const storageAccessReady = chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+void storageAccessReady.catch(() => logger.error('STORAGE_ACCESS_RESTRICTION_FAILED'));
 
 const googleAuth = new GoogleAuthService(chrome.identity, chrome.storage.local as StorageArea);
 const storage = new StorageService(chrome.storage.local as StorageArea);
+void storage.removeLegacyClassLinks().catch(() => logger.error('STORAGE_CLASS_LINK_CLEANUP_FAILED'));
 const linking = new AccountLinkingService(chrome.storage.local as StorageArea);
 const tabs = {
   query: (queryInfo: { url: string[] }) => chrome.tabs.query(queryInfo),
@@ -35,7 +35,6 @@ async function actionContext(tabId: number) {
   try {
     const tab = await chrome.tabs.get(tabId);
     if (!isSmartTabUrl(tab.url) || new URL(tab.url!).pathname !== '/idiomas/wv0527.aspx') return null;
-    await linking.fingerprint('SCS');
     let timer: ReturnType<typeof setTimeout> | undefined;
     const context: unknown = await Promise.race([
       chrome.tabs.sendMessage(tabId, { type: MESSAGE_SCHOOLPACK_ACTION_CONTEXT }, { frameId: 0 }),
@@ -112,7 +111,7 @@ const coordinator = new ScheduleRefreshCoordinator(chrome.storage.local as Stora
     }
     lease = true;
     actionFetchActive = true;
-    console.info('[SchoolPackActionDetector] SCHEDULE_REFRESH_STARTED');
+    logger.info('[SchoolPackActionDetector] SCHEDULE_REFRESH_STARTED');
     let timer: ReturnType<typeof setTimeout> | undefined;
     const response: unknown = await Promise.race([
       chrome.tabs.sendMessage(fetchTabId, { type: MESSAGE_SCHOOLPACK_ACTION_REFRESH, ...context,
@@ -129,7 +128,7 @@ const coordinator = new ScheduleRefreshCoordinator(chrome.storage.local as Stora
       logger.warn(`SCHEDULE_REFRESH codigo=${response.response.errorCode}`);
       return 'failed';
     }
-    console.info('[SchoolPackActionDetector] SCHEDULE_REFRESH_COMPLETED');
+    logger.info('[SchoolPackActionDetector] SCHEDULE_REFRESH_COMPLETED');
     const current = await actionContext(fetchTabId);
     if (!current || current.documentToken !== context.documentToken || current.fingerprint !== context.fingerprint ||
         !await isCurrent()) {
@@ -251,6 +250,19 @@ void storage.migrateAutoSyncPreference().catch(() => {
 chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id) {
     return false;
+  }
+
+  if (typeof message === 'object' && message !== null && 'type' in message &&
+      message.type === MESSAGE_SCHOOLPACK_FINGERPRINT) {
+    if (sender.frameId !== 0 || sender.tab?.id === undefined ||
+        !isSmartTabUrl(sender.tab.url) || !isSmartTabUrl(sender.url) ||
+        new URL(sender.url!).pathname !== '/idiomas/wv0527.aspx' ||
+        !('studentDocument' in message) || typeof message.studentDocument !== 'string' ||
+        !/^[A-Z0-9]{3,40}$/.test(message.studentDocument)) return false;
+    const studentDocument = message.studentDocument;
+    void storageAccessReady.then(() => linking.fingerprint(studentDocument))
+      .then(sendResponse, () => sendResponse(null));
+    return true;
   }
 
   if ((isSchoolPackActionIntentMessage(message) ||

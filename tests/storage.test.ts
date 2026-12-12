@@ -18,7 +18,7 @@ const CLASS: SmartClass = {
   group: null,
   campus: 'GUACARI',
   classroom: null,
-  virtualLink: null,
+  virtualLink: "https://example.test/private-class-link",
   startTime: '2026-12-07T18:00:00-05:00',
   endTime: '2026-12-07T19:30:00-05:00',
   durationMinutes: 90,
@@ -64,6 +64,21 @@ describe('StorageService', () => {
     });
     expect(data?.classes).toHaveLength(1);
     expect(JSON.stringify(area.data)).not.toContain('Por asignar');
+    expect(JSON.stringify(area.data)).not.toContain('private-class-link');
+  });
+
+  it('removes legacy virtual links without invalidating the cached class owner', async () => {
+    const area = createFakeArea();
+    const storage = new StorageService(area);
+    const initial = success([CLASS]);
+    await storage.saveSuccess(initial, undefined, 'google-account');
+    const data = (await storage.getData())!;
+    area.data.smartClasses = { ...data, classes: [{ ...data.classes[0], virtualLink: CLASS.virtualLink }] };
+
+    await storage.removeLegacyClassLinks();
+
+    expect(area.data.smartClasses).toEqual(data);
+    expect(await storage.classesBelongTo('google-account', initial.fetchedAt)).toBe(true);
   });
 
   it('recovers the data with a brand-new instance, as after a service worker restart', async () => {
