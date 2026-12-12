@@ -2,7 +2,7 @@
 
 Extensión de Chrome (Manifest V3) que sincroniza las clases de SchoolPack de la academia SMART con Google Calendar.
 
-> **Estado: v0.4.0, candidata a publicación.** La validación manual en Chrome, SchoolPack y Google Calendar sigue pendiente y es necesaria antes del cierre/publicación definitiva. Sincroniza automáticamente cuando Google y el destino están autorizados; no realiza consultas periódicas.
+> **Estado: v1.0.0, preparada para validación antes de publicar.** La validación manual en Chrome, SchoolPack y Google Calendar sigue pendiente y es necesaria antes del cierre/publicación definitiva. Sincroniza automáticamente cuando Google y el destino están autorizados; no realiza consultas periódicas.
 
 ## Cómo funciona
 
@@ -173,17 +173,19 @@ Los eventos individuales inválidos (fecha imposible, fin ≤ inicio o duración
 
 ```bash
 npm ci
-npm run build
+npm run build:dev
 ```
 
 1. Abre `chrome://extensions`.
 2. Activa **Modo de desarrollador**.
 3. Pulsa **Cargar descomprimida** y selecciona la carpeta `dist/`.
-4. Tras cada `npm run build`, pulsa el botón de recargar de la extensión.
+4. Tras cada `npm run build:dev`, pulsa el botón de recargar de la extensión.
+
+Para probar producción, ejecuta `npm run build:prod` y carga `dist-production/` mediante **Cargar descomprimida**. También puedes ejecutar `npm run package:prod` y cargar la carpeta donde extraigas el ZIP. Comprueba que Chrome muestre el ID `gjlaachnndcnkolfhaempccilnhlcifa`. Usa un perfil de Chrome de pruebas para validar producción por separado.
 
 ### Comprobar que funciona
 
-- Abre el popup y entra en **Configuración → Diagnóstico**: el indicador debe mostrar *«comunicación con el background activa (PING/PONG)»* y el pie de página, la versión `v0.4.0`.
+- Abre el popup y entra en **Configuración → Diagnóstico**: el indicador debe mostrar *«comunicación con el background activa (PING/PONG)»* y el pie de página, la versión `v1.0.0`.
 - Inicia sesión en SchoolPack y comprueba que la última consulta se actualice en el popup.
 
 ### Validar con una sesión real de SMART
@@ -202,16 +204,20 @@ npm run build
 
 ## Scripts
 
-| Comando             | Descripción                                                       |
-| ------------------- | ----------------------------------------------------------------- |
-| `npm run build`     | Comprueba tipos y genera la extensión en `dist/`                  |
-| `npm run typecheck` | Comprobación de TypeScript (`strict`)                             |
-| `npm run test`      | Pruebas unitarias con Vitest (jsdom para las que usan `DOMParser`) |
+| Comando | Resultado |
+| --- | --- |
+| `npm run build:dev` o `npm run build` | Comprueba tipos y compila desarrollo en `dist/` |
+| `npm run build:prod` | Comprueba tipos y compila producción en `dist-production/` |
+| `npm run package:dev` | Compila desarrollo y genera `smart-calendar-sync-1.0.0-dev.zip` |
+| `npm run package:prod` o `npm run package` | Compila producción y genera `smart-calendar-sync-1.0.0.zip` |
+| `npm run typecheck` | Comprueba los tipos de TypeScript |
+| `npm test` | Ejecuta la suite de Vitest |
 
 ## Estructura
 
 ```
-public/manifest.json   Manifest V3 (se copia a dist/)
+manifest.json          Manifest V3 base con el cliente OAuth de desarrollo
+scripts/production.json  ID, cliente OAuth y clave pública de producción
 public/icons/          Iconos de la extensión (PNG para Chrome, SVG local)
 index.html             Popup
 src/background/        Service worker (módulo ES) y handlers de mensajes (handlers.ts)
@@ -258,20 +264,18 @@ El Client ID **no es un secreto**. No se incluyen Client Secret, API Key ni Serv
 El Client ID de tipo Chrome Extension queda **vinculado al Extension ID** indicado al crearlo; Google rechaza la autorización si la extensión que la solicita tiene otro ID. Una extensión cargada sin empaquetar recibe un ID derivado de su ruta, que cambia entre equipos. Para tener un ID estable en desarrollo, fija la clave pública con el campo `key` del manifest (no se commitea la clave privada) o usa siempre la misma carpeta. En producción el ID lo asigna Chrome Web Store.
 
 ### Desarrollo y producción
-Cada ambiente tiene su propio Extension ID y, por tanto, su propio Client ID:
-
-| Ambiente | Extension ID | Client ID |
+| Entorno | Extension ID | OAuth Client ID |
 | --- | --- | --- |
-| Desarrollo (sin empaquetar, `key` fijo) | ID derivado de `key` | Client ID de desarrollo |
-| Producción (Chrome Web Store) | ID asignado por la tienda | Client ID de producción |
+| Desarrollo | Derivado de la ruta absoluta de `dist/` | `222322867993-774u0h942fkoq0buuieugbel8mdv44dm.apps.googleusercontent.com` |
+| Producción | `gjlaachnndcnkolfhaempccilnhlcifa` | `408242083131-q16tqu4v4vt7ge1oou4medate3s3fll7.apps.googleusercontent.com` |
 
-El manifest conserva el cliente actual. Antes de aprobar el ZIP final, verifica que el cliente registrado corresponda al Item ID de la tienda y que la audiencia esté habilitada para usuarios externos. Compila y prueba con la configuración aprobada para ese ID.
+El build de producción deriva el ID de la clave pública y comprueba que coincida con el ID esperado. Chrome separa el almacenamiento por ID de extensión. En la primera instalación de producción, conecta Google, autoriza la vinculación con el estudiante y confirma la creación de un calendario para producción.
 
 ### ¿Por qué los usuarios finales no crean proyectos en Google Cloud?
 El proyecto y el Client ID pertenecen al desarrollador y solo identifican **la aplicación**. El usuario únicamente ve la pantalla de consentimiento de Google y autoriza su propia cuenta; sus datos nunca pasan por el proyecto. Mientras el estado sea *Testing*, solo los usuarios de prueba pueden autorizar; para uso general habrá que publicar la app (y verificarla si Google lo exige).
 
 ### Validación con una cuenta real
-1. Ejecuta `npm run build`, carga `dist` como extensión descomprimida en `chrome://extensions` y comprueba que su ID coincide con el Item ID del Client ID configurado en el manifest. Si no coincide, configura el Client ID correspondiente a ese ID.
+1. Carga la compilación del entorno que quieras validar en `chrome://extensions` y comprueba que el ID coincida con el Item ID registrado para ese cliente OAuth en Google Cloud.
 2. En Google Auth Platform, añade la cuenta como usuario de prueba si la app sigue en *Testing*. Inicia sesión en Chrome con una cuenta de Google.
 3. Abre el popup, pulsa **Conectar con Google** y concede `openid` y Calendar. La verificación de identidad real depende de que Chrome informe ambos scopes y Google UserInfo responda con `sub`; comprueba que el popup no muestra un error de identidad.
 4. Inicia sesión en SchoolPack, pulsa **Sincronizar ahora** y autoriza el destino y la creación del calendario en el popup.
@@ -287,11 +291,11 @@ Los límites de frecuencia transitorios de Google se distinguen de los límites 
 
 ## Build
 
-`npm run build` ejecuta tres compilaciones de Vite con la misma configuración (`vite.config.ts`):
+Los dos comandos de compilación ejecutan tres builds de Vite con la misma configuración (`vite.config.ts`). Los archivos quedan en la carpeta del entorno.
 
-1. Popup (`dist/index.html` + `dist/assets/*`) y service worker (`dist/background.js`, módulo ES).
-2. Content script (`dist/content.js`) como IIFE autocontenido, sin `import`/`export`.
-3. Detector de intenciones en iframes (`dist/action-content.js`) como IIFE independiente.
+1. Popup (`index.html` y `assets/*`) y service worker (`background.js`, módulo ES).
+2. Content script (`content.js`) como IIFE autocontenido, sin `import`/`export`.
+3. Detector de intenciones en iframes (`action-content.js`) como IIFE independiente.
 
 ## Seguridad y permisos
 
@@ -315,7 +319,7 @@ Tras cada sincronización válida (al entrar al home o manual), la extensión co
 
 ## Preparación de la entrega
 
-1. Ejecuta npm ci, npm audit, npm test y npm run package. El último comando valida tipos, compila y empaqueta el resultado. El manifest queda en la raíz del ZIP.
+1. Ejecuta `npm ci`, `npm audit`, `npm test` y `npm run package:prod`. El último comando valida tipos, compila y empaqueta el resultado. El manifest queda en la raíz del ZIP.
 2. Extrae el ZIP y cárgalo como extensión descomprimida en un perfil de Chrome de pruebas. Comprueba OAuth con el ID previsto para producción.
 3. Con cuentas de prueba, verifica una asignación, una cancelación confirmada, una cancelación abortada y una reconciliación tras reiniciar el worker. Cambia la cuenta de Google y el estudiante de SchoolPack, incluso entre pestañas. Comprueba que se requiera autorizar el nuevo destino antes de escribir y que se conserven los eventos personales y de otras vinculaciones.
 4. Completa la ficha gratuita, capturas con datos ficticios, contacto de soporte, justificaciones de permisos y declaraciones de privacidad. Publica una URL accesible para la [política de privacidad](PRIVACY.md) tras completar el contacto. Habilita la verificación en dos pasos del editor y prepara instrucciones de revisión con un entorno de SchoolPack de prueba.

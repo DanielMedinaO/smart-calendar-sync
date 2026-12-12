@@ -1,8 +1,8 @@
 import { defineConfig } from 'vitest/config'
 
 /**
- * Three builds share this config (see the "build" script):
- *  - default mode: popup (index.html) + background service worker (ES module).
+ * Three builds share this config (see scripts/build.mjs):
+ *  - "production" mode: popup (index.html) + background service worker (ES module).
  *  - "content" and "action" modes: standalone content scripts with no imports/exports.
  *    It is built separately so the bundler never extracts shared chunks into it.
  */
@@ -11,7 +11,6 @@ export default defineConfig(({ mode }) => {
     return {
       publicDir: false,
       build: {
-        outDir: 'dist',
         emptyOutDir: false,
         lib: {
           entry: mode === 'content' ? 'src/content/index.ts' : 'src/content/action-index.ts',
@@ -26,7 +25,6 @@ export default defineConfig(({ mode }) => {
   return {
     base: './',
     build: {
-      outDir: 'dist',
       emptyOutDir: true,
       rollupOptions: {
         input: {

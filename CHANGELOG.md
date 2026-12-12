@@ -1,7 +1,8 @@
 # Changelog
 
-## Sin publicar — acciones de SchoolPack
+## 1.0.0 — preparada para validación antes de publicar
 
+- Compilaciones y paquetes separados para desarrollo y producción, con identidad OAuth y almacenamiento local independientes.
 - Detector de acciones de SchoolPack y recuperación del horario tras correlacionar intenciones confiables con solicitudes, con sincronización automática del snapshot verificado. La asignación requiere validación real en Chrome.
 - Se añade el permiso `webRequest` sin bloqueo ni cambios en OAuth.
 
